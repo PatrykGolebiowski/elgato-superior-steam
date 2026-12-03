@@ -31,8 +31,14 @@ class SteamUserRegistry {
       properties: ["SteamExe", "SteamPath", "AutoLoginUser"],
     });
 
-    if (Array.isArray(registry) || !registry || typeof registry !== "object") {
-      throw new Error("Registry entry not found or invalid");
+    if (
+      Array.isArray(registry) ||
+      !registry ||
+      typeof registry !== "object" ||
+      !(registry as any).SteamPath ||
+      !(registry as any).SteamExe
+    ) {
+      throw new Error("Steam installation not found in the registry");
     }
 
     return new SteamUserRegistry(
@@ -224,8 +230,16 @@ class SteamLibrary {
 
     for (const folder of folders) {
       let manifestFiles: string[] = [];
-      const files = await fs.readdir(folder.path);
-      manifestFiles = files.filter((file) => path.extname(file) === ".acf");
+      try {
+        const files = await fs.readdir(folder.path);
+        manifestFiles = files.filter((file) => path.extname(file) === ".acf");
+      } catch (error) {
+        // e.g. a library on a drive that is currently disconnected
+        streamDeck.logger.warn(
+          `${SteamLibrary.debugPrefix} Skipping unreadable library folder ${folder.path}: ${error}`,
+        );
+        continue;
+      }
 
       streamDeck.logger.debug(
         `${SteamLibrary.debugPrefix} Found ${manifestFiles.length} manifests in ${folder.path}`,
@@ -233,11 +247,18 @@ class SteamLibrary {
 
       // Parse all manifests in parallel for performance
       const gamePromises = manifestFiles.map(async (manifest) => {
-        let vdfContent: string = "";
         const manifestPath = path.join(folder.path, manifest);
 
-        vdfContent = await fs.readFile(manifestPath, "utf-8");
-        const parsedContent = VDF.parse(String(vdfContent)) as any;
+        let parsedContent: any;
+        try {
+          const vdfContent = await fs.readFile(manifestPath, "utf-8");
+          parsedContent = VDF.parse(String(vdfContent)) as any;
+        } catch (error) {
+          streamDeck.logger.warn(
+            `${SteamLibrary.debugPrefix} Skipping unreadable manifest ${manifestPath}: ${error}`,
+          );
+          return null;
+        }
 
         // Parse VDF structure to extract game data
         const gameData = (parsedContent as any).AppState || parsedContent;
@@ -253,7 +274,9 @@ class SteamLibrary {
       });
 
       const parsedApps = await Promise.all(gamePromises);
-      apps.push(...parsedApps);
+      apps.push(
+        ...parsedApps.filter((app): app is SteamApp => app !== null && app.id > 0),
+      );
     }
 
     streamDeck.logger.debug(
@@ -265,6 +288,8 @@ class SteamLibrary {
 
 class SteamProtocol {
   private static readonly debugPrefix = "[SteamProtocol]";
+  private static readonly exitTimeoutMs = 20000;
+  private static readonly bigPictureTimeoutMs = 5000;
   private powershell: PowerShell;
   private steamExe: string;
 
@@ -295,14 +320,15 @@ class SteamProtocol {
       );
 
       if (steamRunning) {
-        this.exitSteam();
-        const exited = await this.waitForSteamExit(3000); // TO DO: MAKE TIMEOUT CONFIGURABLE
+        await this.exitSteam();
+        const exited = await this.waitForSteamExit(
+          SteamProtocol.exitTimeoutMs,
+        );
 
         if (!exited) {
-          streamDeck.logger.error(
-            `${SteamProtocol.debugPrefix} Steam failed to stop...`,
+          throw new Error(
+            `Steam did not exit within ${SteamProtocol.exitTimeoutMs} ms`,
           );
-          return;
         }
       }
 
@@ -313,9 +339,9 @@ class SteamProtocol {
     }
   }
 
-  exitSteam(): void {
+  async exitSteam(): Promise<void> {
     streamDeck.logger.info(`${SteamProtocol.debugPrefix} Exiting Steam...`);
-    open("steam://exit");
+    await open("steam://exit");
   }
 
   // Big Picture
@@ -325,30 +351,31 @@ class SteamProtocol {
     );
     await open("steam://open/bigpicture");
 
-    // Wait and verify launch
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const isRunning = await this.isBigPictureRunning();
-
-    if (!isRunning) {
-      streamDeck.logger.warn(
-        `${SteamProtocol.debugPrefix} Big Picture launch command sent, but verification failed`,
-      );
-      return false;
+    // Wait and verify launch (the window can take a few seconds to appear)
+    const startTime = Date.now();
+    while (Date.now() - startTime < SteamProtocol.bigPictureTimeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (await this.isBigPictureRunning()) {
+        return true;
+      }
     }
 
-    return true;
+    streamDeck.logger.warn(
+      `${SteamProtocol.debugPrefix} Big Picture launch command sent, but verification failed`,
+    );
+    return false;
   }
 
-  exitBigPicture(): void {
+  async exitBigPicture(): Promise<void> {
     streamDeck.logger.debug(
       `${SteamProtocol.debugPrefix} Exiting Big Picture mode...`,
     );
-    open("steam://close/bigpicture");
+    await open("steam://close/bigpicture");
   }
 
   async isBigPictureRunning(): Promise<boolean> {
     const processes = await this.powershell.getProcess({
-      name: "*steam**",
+      name: "steam*",
       filter: "$_.MainWindowTitle -like '*big picture*'",
       properties: ["Name", "ProcessName", "MainWindowTitle"],
     });
@@ -356,48 +383,49 @@ class SteamProtocol {
   }
 
   async isSteamRunning(): Promise<boolean> {
+    // Exact name: "*steam*" also matches helper processes and unrelated apps.
     const processes = await this.powershell.getProcess({
-      name: "*steam*",
+      name: "steam",
       properties: ["Name"],
     });
     return processes.length > 0;
   }
 
   // Friends and status
-  setFriendStatus(status: SteamFriendStatus): void {
-    open(`steam://friends/status/${status}`);
+  async setFriendStatus(status: SteamFriendStatus): Promise<void> {
+    await open(`steam://friends/status/${status}`);
   }
 
-  openFriendsList(): void {
-    open(`steam://open/friends`);
+  async openFriendsList(): Promise<void> {
+    await open(`steam://open/friends`);
   }
 
   // App actions
-  launchApp(id: string, params?: string): void {
+  async launchApp(id: string, params?: string): Promise<void> {
     const url = params
       ? `steam://launch/${id}//${params}`
       : `steam://launch/${id}`;
-    open(url);
+    await open(url);
   }
 
-  openAppNews(id: string): void {
-    open(`steam://appnews/${id}`);
+  async openAppNews(id: string): Promise<void> {
+    await open(`steam://appnews/${id}`);
   }
 
-  openAppProperties(id: string): void {
-    open(`steam://gameproperties/${id}`);
+  async openAppProperties(id: string): Promise<void> {
+    await open(`steam://gameproperties/${id}`);
   }
 
-  openAppStore(id: string): void {
-    open(`steam://store/${id}`);
+  async openAppStore(id: string): Promise<void> {
+    await open(`steam://store/${id}`);
   }
 
-  openAppCommunity(id: string): void {
-    open(`steam://url/GameHub/${id}`);
+  async openAppCommunity(id: string): Promise<void> {
+    await open(`steam://url/GameHub/${id}`);
   }
 
-  validateApp(id: string): void {
-    open(`steam://validate/${id}`);
+  async validateApp(id: string): Promise<void> {
+    await open(`steam://validate/${id}`);
   }
 
   // Helpers
@@ -411,7 +439,7 @@ class SteamProtocol {
         return true;
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
 
     return false;
@@ -447,17 +475,23 @@ class SteamUsers {
     steamPath: string,
     steamId64: string,
   ): Promise<string> {
-    let base64: string = "";
-
     const avatarPath = path.join(
       steamPath,
       "config",
       "avatarcache",
       `${steamId64}.png`,
     );
-    base64 = await fs.readFile(avatarPath, "base64");
 
-    return `data:image/png;base64,${base64}`;
+    try {
+      const base64 = await fs.readFile(avatarPath, "base64");
+      return `data:image/png;base64,${base64}`;
+    } catch {
+      // Not every account has a cached avatar - the action keeps its default icon.
+      streamDeck.logger.debug(
+        `${SteamUsers.debugPrefix} No cached avatar for ${steamId64}`,
+      );
+      return "";
+    }
   }
 
   private async parseUsersVDF(steamPath: string): Promise<SteamUser[]> {
@@ -478,11 +512,20 @@ class SteamUsers {
       return [];
     }
 
-    const parsedContent = VDF.parse(vdfFileContent) as Object;
-    const usersData = (parsedContent as any).users || parsedContent;
+    let usersData: Record<string, unknown>;
+    try {
+      const parsedContent = VDF.parse(vdfFileContent) as any;
+      usersData = parsedContent?.users || parsedContent || {};
+    } catch (error) {
+      streamDeck.logger.error(
+        `${SteamUsers.debugPrefix} Failed to parse ${vdfPath}: ${error}`,
+      );
+      return [];
+    }
 
-    const userPromises = Object.entries(usersData).map(
-      async ([steamId64, value]) => {
+    const userPromises = Object.entries(usersData)
+      .filter(([, value]) => typeof value === "object" && value !== null)
+      .map(async ([steamId64, value]) => {
         const entry = value as any;
         return {
           steamId64: steamId64,
@@ -490,8 +533,7 @@ class SteamUsers {
           personaName: entry.PersonaName || "",
           avatarBase64: await this.getUserAvatar(steamPath, steamId64),
         };
-      },
-    );
+      });
 
     loggedInUsers = await Promise.all(userPromises);
     return loggedInUsers;
@@ -563,11 +605,11 @@ export class Steam {
 
   // Steam control
   async startSteam(accountName?: string): Promise<void> {
-    this.protocol.startSteam(accountName);
+    await this.protocol.startSteam(accountName);
   }
 
-  exitSteam(): void {
-    this.protocol.exitSteam();
+  async exitSteam(): Promise<void> {
+    await this.protocol.exitSteam();
   }
 
   async isSteamRunning(): Promise<boolean> {
@@ -583,41 +625,41 @@ export class Steam {
     return this.protocol.launchBigPicture();
   }
 
-  exitBigPicture(): void {
-    this.protocol.exitBigPicture();
+  async exitBigPicture(): Promise<void> {
+    await this.protocol.exitBigPicture();
   }
 
   // Friends and status
-  setFriendStatus(status: SteamFriendStatus): void {
-    this.protocol.setFriendStatus(status);
+  async setFriendStatus(status: SteamFriendStatus): Promise<void> {
+    await this.protocol.setFriendStatus(status);
   }
 
-  openFriendsList(): void {
-    this.protocol.openFriendsList();
+  async openFriendsList(): Promise<void> {
+    await this.protocol.openFriendsList();
   }
 
-  launchApp(id: string, params?: string): void {
-    this.protocol.launchApp(id, params);
+  async launchApp(id: string, params?: string): Promise<void> {
+    await this.protocol.launchApp(id, params);
   }
 
-  openAppNews(id: string): void {
-    this.protocol.openAppNews(id);
+  async openAppNews(id: string): Promise<void> {
+    await this.protocol.openAppNews(id);
   }
 
-  openAppProperties(id: string): void {
-    this.protocol.openAppProperties(id);
+  async openAppProperties(id: string): Promise<void> {
+    await this.protocol.openAppProperties(id);
   }
 
-  openAppStore(id: string): void {
-    this.protocol.openAppStore(id);
+  async openAppStore(id: string): Promise<void> {
+    await this.protocol.openAppStore(id);
   }
 
-  openAppCommunity(id: string): void {
-    this.protocol.openAppCommunity(id);
+  async openAppCommunity(id: string): Promise<void> {
+    await this.protocol.openAppCommunity(id);
   }
 
-  validateApp(id: string): void {
-    this.protocol.validateApp(id);
+  async validateApp(id: string): Promise<void> {
+    await this.protocol.validateApp(id);
   }
 
   // Library - Icons
