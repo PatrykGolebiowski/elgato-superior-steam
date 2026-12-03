@@ -117,8 +117,11 @@ export class PowerShell {
       } else {
         fullCommand = command.build();
       }
-      streamDeck.logger.error(`${this.debugPrefix} Built command:`, fullCommand);
-      const { stdout } = await this.execAsync(`powershell -Command "${fullCommand}"`);
+      streamDeck.logger.trace(`${this.debugPrefix} Built command:`, fullCommand);
+      // -NoProfile: user profiles can print to stdout (breaking JSON parsing) and slow every call down.
+      const { stdout } = await this.execAsync(`powershell -NoProfile -NonInteractive -Command "${fullCommand}"`, {
+        windowsHide: true,
+      });
 
       switch (outputFormat) {
         case "none":

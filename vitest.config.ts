@@ -2,8 +2,11 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    // Use happy-dom for DOM environment (lightweight alternative to jsdom)
-    environment: 'happy-dom',
+    environment: 'node',
+
+    // The Stream Deck SDK's file logger rotates files in ./logs on import;
+    // parallel workers race on that directory.
+    fileParallelism: false,
 
     // Include test files
     include: ['test/**/*.{test,spec}.{js,ts}'],

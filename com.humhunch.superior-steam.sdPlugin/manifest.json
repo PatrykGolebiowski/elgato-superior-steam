@@ -8,7 +8,6 @@
       "UUID": "com.humhunch.superior-steam.big-picture",
       "Icon": "imgs/actions/steam/big_screen_off",
       "Tooltip": "Manage Steam's Big Picture mode.",
-      "PropertyInspectorPath": "ui/increment-counter.html",
       "Controllers": ["Keypad"],
       "States": [
         {
@@ -24,13 +23,13 @@
     {
       "Name": "App",
       "UUID": "com.humhunch.superior-steam.run-app",
-      "Icon": "imgs/actions/steam/y",
+      "Icon": "imgs/actions/steam/app",
       "Tooltip": "Installed Steam games.",
       "PropertyInspectorPath": "ui/app.html",
       "Controllers": ["Keypad"],
       "States": [
         {
-          "Image": "imgs/actions/steam/y",
+          "Image": "imgs/actions/steam/app",
           "TitleAlignment": "middle"
         }
       ]
@@ -38,13 +37,13 @@
     {
       "Name": "Launch account",
       "UUID": "com.humhunch.superior-steam.launch-account",
-      "Icon": "imgs/actions/steam/default_user",
+      "Icon": "imgs/actions/steam/user",
       "Tooltip": "Launch Steam with a specific account.",
       "PropertyInspectorPath": "ui/launch-account.html",
       "Controllers": ["Keypad"],
       "States": [
         {
-          "Image": "imgs/actions/steam/default_user",
+          "Image": "imgs/actions/steam/user",
           "TitleAlignment": "middle"
         }
       ]
@@ -66,8 +65,7 @@
     }
   ],
   "Nodejs": {
-    "Version": "20",
-    "Debug": "--inspect=9229"
+    "Version": "20"
   },
   "UUID": "com.humhunch.superior-steam",
   "ApplicationsToMonitor": {

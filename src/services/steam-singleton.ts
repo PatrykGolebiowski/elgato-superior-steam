@@ -1,7 +1,6 @@
 import streamDeck from "@elgato/streamdeck";
 import { Steam } from "./steam";
 
-let steamInstance: Steam | null = null;
 let steamPromise: Promise<Steam> | null = null;
 
 /**
@@ -9,27 +8,38 @@ let steamPromise: Promise<Steam> | null = null;
  * This ensures Steam is initialized only once across the entire plugin,
  * even if called multiple times simultaneously.
  */
-export async function getSteam(): Promise<Steam> {
-  if (steamInstance) {
-    return steamInstance;
+export function getSteam(): Promise<Steam> {
+  if (!steamPromise) {
+    const pending = Steam.create().catch((error) => {
+      // Do not cache a failed initialization - the next call retries.
+      if (steamPromise === pending) {
+        steamPromise = null;
+      }
+      throw error;
+    });
+    steamPromise = pending;
   }
 
-  if (steamPromise) {
-    return await steamPromise;
+  return steamPromise;
+}
+
+/**
+ * Like `getSteam()`, but resolves to `null` instead of rejecting when Steam
+ * cannot be initialized (not installed, unreadable config, ...).
+ */
+export async function tryGetSteam(): Promise<Steam | null> {
+  try {
+    return await getSteam();
+  } catch (error) {
+    streamDeck.logger.warn(`[Steam] Steam is unavailable: ${error}`);
+    return null;
   }
-
-  steamPromise = Steam.create();
-  steamInstance = await steamPromise;
-  steamPromise = null; // Clear the promise after completion
-
-  return steamInstance;
 }
 
 /**
  * Reset the Steam singleton (dev function - for testing)
  */
 export function resetSteam(): void {
-  steamInstance = null;
   steamPromise = null;
 }
 
