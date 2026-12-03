@@ -42,7 +42,6 @@ type SteamApp = {
 };
 
 type PluginGlobalSettings = {
-  steamRunning?: boolean;
   /** appId -> clienticon hash, persisted so app icons work offline */
   clientIcons?: Record<string, string>;
 };

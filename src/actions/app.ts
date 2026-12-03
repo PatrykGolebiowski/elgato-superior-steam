@@ -8,7 +8,7 @@ import streamDeck, {
   WillAppearEvent,
 } from "@elgato/streamdeck";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
-import { getSteam, isSteamRunningSetting, reloadSteam, tryGetSteam } from "../services/steam-singleton";
+import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 
@@ -46,7 +46,7 @@ export class App extends SingletonAction<Settings> {
       const steam = await tryGetSteam();
       if (!steam) return;
 
-      const iconBase64 = await this.buildIcon(steam, payload.id, await isSteamRunningSetting());
+      const iconBase64 = await this.buildIcon(steam, payload.id, getSteamRunning());
       if (iconBase64) {
         await ev.action.setImage(iconBase64);
       }
@@ -72,7 +72,7 @@ export class App extends SingletonAction<Settings> {
       }
 
       // Set the app icon (with state-based effects)
-      const iconBase64 = await this.buildIcon(steam, payload.id, await isSteamRunningSetting());
+      const iconBase64 = await this.buildIcon(steam, payload.id, getSteamRunning());
       if (iconBase64) {
         await ev.action.setImage(iconBase64);
       }
@@ -88,19 +88,21 @@ export class App extends SingletonAction<Settings> {
     const steam = await tryGetSteam();
     if (!steam) return;
 
-    for (const action of this.actions) {
-      try {
-        const settings = await action.getSettings();
-        if (!settings.id) continue;
+    await Promise.all(
+      [...this.actions].map(async (action) => {
+        try {
+          const settings = await action.getSettings();
+          if (!settings.id) return;
 
-        const iconBase64 = await this.buildIcon(steam, settings.id, steamRunning);
-        if (iconBase64) {
-          await action.setImage(iconBase64);
+          const iconBase64 = await this.buildIcon(steam, settings.id, steamRunning);
+          if (iconBase64) {
+            await action.setImage(iconBase64);
+          }
+        } catch (error) {
+          streamDeck.logger.error(`[App] Failed to refresh icon: ${error}`);
         }
-      } catch (error) {
-        streamDeck.logger.error(`[App] Failed to refresh icon: ${error}`);
-      }
-    }
+      }),
+    );
   }
 
   override async onSendToPlugin(

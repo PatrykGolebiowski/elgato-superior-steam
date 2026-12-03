@@ -6,6 +6,7 @@ import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
 import {
   resetSteam,
+  setSteamRunning,
   syncGlobalSettings,
   tryGetSteam,
 } from "./services/steam-singleton";
@@ -42,7 +43,7 @@ streamDeck.system.onApplicationDidLaunch(async () => {
   try {
     // Re-read registry, library and users - they may have changed while Steam was closed.
     resetSteam();
-    await syncGlobalSettings({ steamRunning: true });
+    setSteamRunning(true);
     await refreshAllIcons(true);
   } catch (error) {
     streamDeck.logger.error(`Failed to handle Steam launch: ${error}`);
@@ -52,7 +53,7 @@ streamDeck.system.onApplicationDidLaunch(async () => {
 streamDeck.system.onApplicationDidTerminate(async () => {
   streamDeck.logger.info("Steam terminated");
   try {
-    await syncGlobalSettings({ steamRunning: false });
+    setSteamRunning(false);
     await refreshAllIcons(false);
   } catch (error) {
     streamDeck.logger.error(`Failed to handle Steam termination: ${error}`);
@@ -76,7 +77,7 @@ streamDeck
     const steam = await tryGetSteam();
     const steamRunning = steam ? await steam.isSteamRunning() : false;
 
-    await syncGlobalSettings({ steamRunning });
+    setSteamRunning(steamRunning);
     await refreshAllIcons(steamRunning);
 
     streamDeck.logger.info(

@@ -75,6 +75,9 @@ class SteamLibrary {
     "SteamMovie", // Not a game icon
   ]);
 
+  // appId -> PNG data URI of the high-resolution client icon
+  private static readonly iconCache = new Map<string, string>();
+
   private _folders: SteamLibraryFolders[] = [];
   private _installedApps: SteamApp[] = [];
   private _steamPath: string = "";
@@ -117,10 +120,17 @@ class SteamLibrary {
       return null;
     }
 
+    // Decoding an .ico and encoding a PNG is the expensive part - do it once per app.
+    const cached = SteamLibrary.iconCache.get(appId);
+    if (cached) {
+      return cached;
+    }
+
     const clientIconHash = await this._steam_cmd.getClientIcon(appId);
     if (clientIconHash) {
       const icon = await this.readClientIcon(appId, clientIconHash);
       if (icon) {
+        SteamLibrary.iconCache.set(appId, icon);
         return icon;
       }
     }
