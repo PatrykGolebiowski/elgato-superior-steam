@@ -1,11 +1,3 @@
-type SteamFriendStatus = "online" | "away" | "invisible" | "offline";
-
-type SteamRegistry = {
-  steamExe: string;
-  steamPath: string;
-  autoLoginUser: string;
-};
-
 type SteamLibraryFolders = {
   path: string;
   contentid: string;
@@ -51,9 +43,8 @@ type SteamApp = {
 
 type PluginGlobalSettings = {
   steamRunning?: boolean;
-  autoLoginUser?: string;
-  steamPath?: string;
-  lastUpdated?: string;
+  /** appId -> clienticon hash, persisted so app icons work offline */
+  clientIcons?: Record<string, string>;
 };
 
 type SteamUser = {

@@ -1,0 +1,43 @@
+# Superior Steam
+
+A Stream Deck plugin for controlling the Steam client on Windows.
+
+## Actions
+
+- **Big Picture** – toggle Big Picture mode; the key reflects the current state.
+- **App** – pick an installed app and launch it (with optional launch parameters), or open its news, properties, store page, community hub, or validate its files. The key shows the app's icon.
+- **Launch account** – start Steam signed in as one of the accounts remembered on this PC. The key shows the account's avatar.
+
+Keys are grayed out while Steam is not running.
+
+## Requirements
+
+- Windows 10 or later
+- Stream Deck 6.5 or later
+- Steam installed
+
+## Development
+
+```
+npm ci
+npm run watch      # build on change and restart the plugin
+npm run typecheck
+npm run test:run   # includes integration tests that need a local Steam installation
+npm run build
+npm run validate
+```
+
+To use the development build, link the plugin folder once:
+
+```
+npx streamdeck link com.humhunch.superior-steam.sdPlugin
+```
+
+## Releasing
+
+Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest version to `0.2.0.0`, and publishes a GitHub Release with the `.streamDeckPlugin` file.
+
+## Notes
+
+- App icons are resolved through `api.steamcmd.net` the first time an app is used and remembered afterwards; offline, the small icon from Steam's local cache is used.
+- This project is not affiliated with or endorsed by Valve.

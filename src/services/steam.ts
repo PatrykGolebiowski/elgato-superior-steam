@@ -112,14 +112,59 @@ class SteamLibrary {
   }
 
   async getAppIconBase64(appId: string): Promise<string | null> {
+    // App ids end up in file paths below
+    if (!/^\d+$/.test(appId)) {
+      return null;
+    }
+
+    const clientIconHash = await this._steam_cmd.getClientIcon(appId);
+    if (clientIconHash) {
+      const icon = await this.readClientIcon(appId, clientIconHash);
+      if (icon) {
+        return icon;
+      }
+    }
+
+    // Offline or unknown app: fall back to the small icon Steam caches locally.
+    return this.readLibraryCacheIcon(appId);
+  }
+
+  /**
+   * Read the small (32x32) app icon from Steam's library cache.
+   */
+  private async readLibraryCacheIcon(appId: string): Promise<string | null> {
+    const cacheDir = path.join(
+      this._steamPath,
+      "appcache",
+      "librarycache",
+      appId,
+    );
+
     try {
-      // Get clienticon hash from API
-      const app = await this._steam_cmd.getApp(appId);
-      const clientIconHash = app?.common.clienticon;
-      if (!clientIconHash) {
+      const files = await fs.readdir(cacheDir);
+      const iconFile = files.find((file) => /^[0-9a-f]{40}\.jpg$/i.test(file));
+      if (!iconFile) {
         return null;
       }
 
+      const base64 = await fs.readFile(path.join(cacheDir, iconFile), "base64");
+      return `data:image/jpeg;base64,${base64}`;
+    } catch {
+      streamDeck.logger.debug(
+        `${SteamLibrary.debugPrefix} No library cache icon for app ${appId}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Read the high-resolution client icon (.ico) and convert it to a PNG data URI.
+   */
+  private async readClientIcon(
+    appId: string,
+    clientIconHash: string,
+  ): Promise<string | null> {
+    try {
       // Skip known problematic icons
       if (SteamLibrary.iconExceptions.has(clientIconHash)) {
         streamDeck.logger.debug(
@@ -180,7 +225,7 @@ class SteamLibrary {
       const base64 = Buffer.from(pngData).toString("base64");
       return `data:image/png;base64,${base64}`;
     } catch (error) {
-      streamDeck.logger.error(
+      streamDeck.logger.warn(
         `${SteamLibrary.debugPrefix} Error getting app icon: ${error}`,
       );
       return null;
@@ -389,15 +434,6 @@ class SteamProtocol {
       properties: ["Name"],
     });
     return processes.length > 0;
-  }
-
-  // Friends and status
-  async setFriendStatus(status: SteamFriendStatus): Promise<void> {
-    await open(`steam://friends/status/${status}`);
-  }
-
-  async openFriendsList(): Promise<void> {
-    await open(`steam://open/friends`);
   }
 
   // App actions
@@ -627,15 +663,6 @@ export class Steam {
 
   async exitBigPicture(): Promise<void> {
     await this.protocol.exitBigPicture();
-  }
-
-  // Friends and status
-  async setFriendStatus(status: SteamFriendStatus): Promise<void> {
-    await this.protocol.setFriendStatus(status);
-  }
-
-  async openFriendsList(): Promise<void> {
-    await this.protocol.openFriendsList();
   }
 
   async launchApp(id: string, params?: string): Promise<void> {

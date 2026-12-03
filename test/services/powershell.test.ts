@@ -15,7 +15,6 @@ describe("PowerShell CommandBuilder", () => {
       expect(ps).toBeDefined();
       expect(ps.getProcess).toBeDefined();
       expect(ps.readRegistryEntry).toBeDefined();
-      expect(ps.getChildItem).toBeDefined();
     });
   });
 });
@@ -31,17 +30,6 @@ describe("PowerShell command patterns", () => {
     expect(Array.isArray(result)).toBe(true);
   });
 
-  it("should throw error when stopping process without name or id", async () => {
-    const ps = new PowerShell();
-
-    await expect(ps.stopProcess({} as any)).rejects.toThrow("Either name or id must be specified");
-  });
-
-  it("should throw error when waiting for process without name or id", async () => {
-    const ps = new PowerShell();
-
-    await expect(ps.waitProcess({} as any)).rejects.toThrow("Either name or id must be specified");
-  });
 });
 
 describe("PowerShell registry operations", () => {
@@ -67,33 +55,5 @@ describe("PowerShell registry operations", () => {
 
     // Should return empty object on error
     expect(result).toHaveProperty("SystemRoot");
-  });
-});
-
-describe("PowerShell file operations", () => {
-  it("should handle directory listing errors gracefully", async () => {
-    const ps = new PowerShell();
-
-    // Try to list a non-existent directory
-    const result = await ps.getChildItem({
-      path: "C:\\NonExistent\\Test\\Directory\\12345",
-    });
-
-    // Should return empty directory structure
-    expect(result).toHaveProperty("path");
-    expect(result).toHaveProperty("files");
-    expect(result.files).toEqual([]);
-  });
-
-  it("should handle file read errors gracefully", async () => {
-    const ps = new PowerShell();
-
-    // Try to read a non-existent file
-    const result = await ps.getContent({
-      path: "C:\\NonExistent\\Test\\File\\12345.txt",
-    });
-
-    // Should return empty string on error
-    expect(result).toBe("");
   });
 });
