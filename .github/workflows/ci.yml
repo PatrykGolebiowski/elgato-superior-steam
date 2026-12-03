@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The plugin is Windows-only and its tests call PowerShell.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm run test:run
+
+      - name: Build
+        run: npm run build
+
+      - name: Validate plugin
+        run: npm run validate
+
+      - name: Pack plugin
+        run: npm run pack
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: streamDeckPlugin
+          path: dist/*.streamDeckPlugin
+          if-no-files-found: error

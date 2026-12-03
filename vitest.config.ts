@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
@@ -10,6 +10,11 @@ export default defineConfig({
 
     // Include test files
     include: ['test/**/*.{test,spec}.{js,ts}'],
+
+    // test/integration needs a real Steam installation, so it is skipped on CI runners.
+    exclude: process.env.CI
+      ? [...configDefaults.exclude, 'test/integration/**']
+      : configDefaults.exclude,
 
     // Global test APIs (describe, it, expect, etc.) without imports
     globals: true,
