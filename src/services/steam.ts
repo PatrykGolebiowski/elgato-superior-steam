@@ -22,20 +22,13 @@ class SteamUserRegistry {
   ) {}
 
   static async create(): Promise<SteamUserRegistry> {
-    streamDeck.logger.debug(
-      `${SteamUserRegistry.debugPrefix} Creating instance...`,
-    );
+    streamDeck.logger.debug(`${SteamUserRegistry.debugPrefix} Creating instance...`);
 
     const registry = await readRegistryKey("HKCU\\Software\\Valve\\Steam");
     const steamExe = registry?.SteamExe;
     const steamPath = registry?.SteamPath;
 
-    if (
-      typeof steamExe !== "string" ||
-      typeof steamPath !== "string" ||
-      !steamExe ||
-      !steamPath
-    ) {
+    if (typeof steamExe !== "string" || typeof steamPath !== "string" || !steamExe || !steamPath) {
       throw new Error("Steam installation not found in the registry");
     }
 
@@ -109,9 +102,7 @@ class SteamLibrary {
   }
 
   get installedApps(): SteamApp[] {
-    return this._installedApps.filter(
-      (app) => !SteamLibrary.appExceptions.has(app.id),
-    );
+    return this._installedApps.filter((app) => !SteamLibrary.appExceptions.has(app.id));
   }
 
   async getAppIconBase64(appId: string): Promise<string | null> {
@@ -143,12 +134,7 @@ class SteamLibrary {
    * Read the small (32x32) app icon from Steam's library cache.
    */
   private async readLibraryCacheIcon(appId: string): Promise<string | null> {
-    const cacheDir = path.join(
-      this._steamPath,
-      "appcache",
-      "librarycache",
-      appId,
-    );
+    const cacheDir = path.join(this._steamPath, "appcache", "librarycache", appId);
 
     try {
       const files = await fs.readdir(cacheDir);
@@ -160,9 +146,7 @@ class SteamLibrary {
       const base64 = await fs.readFile(path.join(cacheDir, iconFile), "base64");
       return `data:image/jpeg;base64,${base64}`;
     } catch {
-      streamDeck.logger.debug(
-        `${SteamLibrary.debugPrefix} No library cache icon for app ${appId}`,
-      );
+      streamDeck.logger.debug(`${SteamLibrary.debugPrefix} No library cache icon for app ${appId}`);
       return null;
     }
   }
@@ -170,30 +154,18 @@ class SteamLibrary {
   /**
    * Read the high-resolution client icon (.ico) and convert it to a PNG data URI.
    */
-  private async readClientIcon(
-    appId: string,
-    clientIconHash: string,
-  ): Promise<string | null> {
+  private async readClientIcon(appId: string, clientIconHash: string): Promise<string | null> {
     try {
       // Skip known problematic icons
       if (SteamLibrary.iconExceptions.has(clientIconHash)) {
-        streamDeck.logger.debug(
-          `${SteamLibrary.debugPrefix} Skipping icon ${clientIconHash} (in exception list)`,
-        );
+        streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Skipping icon ${clientIconHash} (in exception list)`);
         return null;
       }
 
       // Read .ico from local Steam folder
-      const icoPath = path.join(
-        this._steamPath,
-        "steam",
-        "games",
-        `${clientIconHash}.ico`,
-      );
+      const icoPath = path.join(this._steamPath, "steam", "games", `${clientIconHash}.ico`);
 
-      streamDeck.logger.debug(
-        `${SteamLibrary.debugPrefix} Reading icon from: ${icoPath}`,
-      );
+      streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Reading icon from: ${icoPath}`);
 
       const icoBuffer = await fs.readFile(icoPath);
 
@@ -201,16 +173,12 @@ class SteamLibrary {
       const images = decodeIco(new Uint8Array(icoBuffer));
 
       if (images.length === 0) {
-        streamDeck.logger.warn(
-          `${SteamLibrary.debugPrefix} No icons found for app ${appId}`,
-        );
+        streamDeck.logger.warn(`${SteamLibrary.debugPrefix} No icons found for app ${appId}`);
         return null;
       }
 
       // Find the largest image (prefer PNG, but accept BMP)
-      const largest = images.reduce((max, img) =>
-        img.width > max.width ? img : max,
-      );
+      const largest = images.reduce((max, img) => (img.width > max.width ? img : max));
 
       streamDeck.logger.debug(
         `${SteamLibrary.debugPrefix} Using ${largest.width}x${largest.height} ${largest.type.toUpperCase()} icon`,
@@ -223,41 +191,30 @@ class SteamLibrary {
       } else {
         // BMP data is raw RGBA pixels - encode to PNG
         const rgba = new Uint8Array(largest.data);
-        const encoded = UPNG.encode(
-          [rgba.buffer],
-          largest.width,
-          largest.height,
-          0,
-        );
+        const encoded = UPNG.encode([rgba.buffer], largest.width, largest.height, 0);
         pngData = new Uint8Array(encoded);
       }
 
       const base64 = Buffer.from(pngData).toString("base64");
       return `data:image/png;base64,${base64}`;
     } catch (error) {
-      streamDeck.logger.warn(
-        `${SteamLibrary.debugPrefix} Error getting app icon: ${error}`,
-      );
+      streamDeck.logger.warn(`${SteamLibrary.debugPrefix} Error getting app icon: ${error}`);
       return null;
     }
   }
 
-  private async parseLibraryVDF(
-    steamPath: string,
-  ): Promise<SteamLibraryFolders[]> {
+  private async parseLibraryVDF(steamPath: string): Promise<SteamLibraryFolders[]> {
     const libraryFolders: SteamLibraryFolders[] = [];
     const vdfPath = path.join(steamPath, "steamapps", "libraryfolders.vdf");
 
-    streamDeck.logger.trace(
-      `${SteamLibrary.debugPrefix} Library config path: ${vdfPath}`,
-    );
+    streamDeck.logger.trace(`${SteamLibrary.debugPrefix} Library config path: ${vdfPath}`);
 
     const vdfFileContent = await fs.readFile(vdfPath, "utf-8");
-    const parsedContent = VDF.parse(vdfFileContent) as Object;
+    const parsedContent = VDF.parse(vdfFileContent) as object;
 
     // Parse VDF structure to extract library folders
     const libraryData = (parsedContent as any).libraryfolders || parsedContent;
-    for (const [key, value] of Object.entries(libraryData)) {
+    for (const value of Object.values(libraryData)) {
       if (typeof value === "object" && value !== null && "path" in value) {
         const libraryEntry = value as any;
         const folder: SteamLibraryFolders = {
@@ -269,22 +226,18 @@ class SteamLibrary {
         libraryFolders.push(folder);
       }
     }
-    streamDeck.logger.debug(
-      `${SteamLibrary.debugPrefix} Found ${libraryFolders.length} library folders`,
-    );
+    streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Found ${libraryFolders.length} library folders`);
     return libraryFolders;
   }
 
   /**
    * Parse game configurations from all library folders
    */
-  private async parseGameVDF(
-    folders: SteamLibraryFolders[],
-  ): Promise<SteamApp[]> {
+  private async parseGameVDF(folders: SteamLibraryFolders[]): Promise<SteamApp[]> {
     const apps: SteamApp[] = [];
 
     for (const folder of folders) {
-      let manifestFiles: string[] = [];
+      let manifestFiles: string[];
       try {
         const files = await fs.readdir(folder.path);
         manifestFiles = files.filter((file) => path.extname(file) === ".acf");
@@ -296,9 +249,7 @@ class SteamLibrary {
         continue;
       }
 
-      streamDeck.logger.debug(
-        `${SteamLibrary.debugPrefix} Found ${manifestFiles.length} manifests in ${folder.path}`,
-      );
+      streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Found ${manifestFiles.length} manifests in ${folder.path}`);
 
       // Parse all manifests in parallel for performance
       const gamePromises = manifestFiles.map(async (manifest) => {
@@ -309,9 +260,7 @@ class SteamLibrary {
           const vdfContent = await fs.readFile(manifestPath, "utf-8");
           parsedContent = VDF.parse(String(vdfContent)) as any;
         } catch (error) {
-          streamDeck.logger.warn(
-            `${SteamLibrary.debugPrefix} Skipping unreadable manifest ${manifestPath}: ${error}`,
-          );
+          streamDeck.logger.warn(`${SteamLibrary.debugPrefix} Skipping unreadable manifest ${manifestPath}: ${error}`);
           return null;
         }
 
@@ -329,14 +278,10 @@ class SteamLibrary {
       });
 
       const parsedApps = await Promise.all(gamePromises);
-      apps.push(
-        ...parsedApps.filter((app): app is SteamApp => app !== null && app.id > 0),
-      );
+      apps.push(...parsedApps.filter((app): app is SteamApp => app !== null && app.id > 0));
     }
 
-    streamDeck.logger.debug(
-      `${SteamLibrary.debugPrefix} Total apps found: ${apps.length}`,
-    );
+    streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Total apps found: ${apps.length}`);
     return apps;
   }
 }
@@ -355,9 +300,7 @@ class SteamProtocol {
   }
 
   static async create(steamExe: string): Promise<SteamProtocol> {
-    streamDeck.logger.debug(
-      `${SteamProtocol.debugPrefix} Creating instance...`,
-    );
+    streamDeck.logger.debug(`${SteamProtocol.debugPrefix} Creating instance...`);
 
     return new SteamProtocol(new PowerShell(), steamExe);
   }
@@ -365,25 +308,17 @@ class SteamProtocol {
   // Steam control
   async startSteam(accountName?: string): Promise<void> {
     if (accountName) {
-      streamDeck.logger.info(
-        `${SteamProtocol.debugPrefix} Starting Steam as user '${accountName}'...`,
-      );
+      streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam as user '${accountName}'...`);
 
       const steamRunning = await this.isSteamRunning();
-      streamDeck.logger.info(
-        `${SteamProtocol.debugPrefix} Steam status: ${steamRunning}`,
-      );
+      streamDeck.logger.info(`${SteamProtocol.debugPrefix} Steam status: ${steamRunning}`);
 
       if (steamRunning) {
         await this.exitSteam();
-        const exited = await this.waitForSteamExit(
-          SteamProtocol.exitTimeoutMs,
-        );
+        const exited = await this.waitForSteamExit(SteamProtocol.exitTimeoutMs);
 
         if (!exited) {
-          throw new Error(
-            `Steam did not exit within ${SteamProtocol.exitTimeoutMs} ms`,
-          );
+          throw new Error(`Steam did not exit within ${SteamProtocol.exitTimeoutMs} ms`);
         }
       }
 
@@ -401,9 +336,7 @@ class SteamProtocol {
 
   // Big Picture
   async launchBigPicture(): Promise<boolean> {
-    streamDeck.logger.debug(
-      `${SteamProtocol.debugPrefix} Launching Big Picture mode...`,
-    );
+    streamDeck.logger.debug(`${SteamProtocol.debugPrefix} Launching Big Picture mode...`);
     await open("steam://open/bigpicture");
 
     // Wait and verify launch (the window can take a few seconds to appear)
@@ -415,16 +348,12 @@ class SteamProtocol {
       }
     }
 
-    streamDeck.logger.warn(
-      `${SteamProtocol.debugPrefix} Big Picture launch command sent, but verification failed`,
-    );
+    streamDeck.logger.warn(`${SteamProtocol.debugPrefix} Big Picture launch command sent, but verification failed`);
     return false;
   }
 
   async exitBigPicture(): Promise<void> {
-    streamDeck.logger.debug(
-      `${SteamProtocol.debugPrefix} Exiting Big Picture mode...`,
-    );
+    streamDeck.logger.debug(`${SteamProtocol.debugPrefix} Exiting Big Picture mode...`);
     await open("steam://close/bigpicture");
   }
 
@@ -443,9 +372,7 @@ class SteamProtocol {
 
   // App actions
   async launchApp(id: string, params?: string): Promise<void> {
-    const url = params
-      ? `steam://launch/${id}//${params}`
-      : `steam://launch/${id}`;
+    const url = params ? `steam://launch/${id}//${params}` : `steam://launch/${id}`;
     await open(url);
   }
 
@@ -512,44 +439,29 @@ class SteamUsers {
     this._loggedInUsers = await this.parseUsersVDF(steamPath);
   }
 
-  private async getUserAvatar(
-    steamPath: string,
-    steamId64: string,
-  ): Promise<string> {
-    const avatarPath = path.join(
-      steamPath,
-      "config",
-      "avatarcache",
-      `${steamId64}.png`,
-    );
+  private async getUserAvatar(steamPath: string, steamId64: string): Promise<string> {
+    const avatarPath = path.join(steamPath, "config", "avatarcache", `${steamId64}.png`);
 
     try {
       const base64 = await fs.readFile(avatarPath, "base64");
       return `data:image/png;base64,${base64}`;
     } catch {
       // Not every account has a cached avatar - the action keeps its default icon.
-      streamDeck.logger.debug(
-        `${SteamUsers.debugPrefix} No cached avatar for ${steamId64}`,
-      );
+      streamDeck.logger.debug(`${SteamUsers.debugPrefix} No cached avatar for ${steamId64}`);
       return "";
     }
   }
 
   private async parseUsersVDF(steamPath: string): Promise<SteamUser[]> {
-    let loggedInUsers: SteamUser[] = [];
-    let vdfFileContent: string = "";
+    let vdfFileContent: string;
 
     const vdfPath = path.join(steamPath, "config", "loginusers.vdf");
-    streamDeck.logger.debug(
-      `${SteamUsers.debugPrefix} Config path: ${vdfPath}`,
-    );
+    streamDeck.logger.debug(`${SteamUsers.debugPrefix} Config path: ${vdfPath}`);
 
     try {
       vdfFileContent = await fs.readFile(vdfPath, "utf-8");
-    } catch (error) {
-      streamDeck.logger.error(
-        `${SteamUsers.debugPrefix} Failed to read: ${vdfPath}`,
-      );
+    } catch {
+      streamDeck.logger.error(`${SteamUsers.debugPrefix} Failed to read: ${vdfPath}`);
       return [];
     }
 
@@ -558,9 +470,7 @@ class SteamUsers {
       const parsedContent = VDF.parse(vdfFileContent) as any;
       usersData = parsedContent?.users || parsedContent || {};
     } catch (error) {
-      streamDeck.logger.error(
-        `${SteamUsers.debugPrefix} Failed to parse ${vdfPath}: ${error}`,
-      );
+      streamDeck.logger.error(`${SteamUsers.debugPrefix} Failed to parse ${vdfPath}: ${error}`);
       return [];
     }
 
@@ -576,8 +486,7 @@ class SteamUsers {
         };
       });
 
-    loggedInUsers = await Promise.all(userPromises);
-    return loggedInUsers;
+    return Promise.all(userPromises);
   }
 }
 

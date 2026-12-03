@@ -1,9 +1,8 @@
 /// <reference path="../../src/types/steam.d.ts" />
-import { describe, it, expect, test, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import path from "path";
 
 import { getSteam } from "../../src/services/steam-singleton";
-import { PowerShell } from "../../src/services/powershell.js";
 import { readRegistryKey } from "../../src/services/windows";
 import { Steam } from "../../src/services/steam";
 
@@ -200,7 +199,6 @@ describe("Integration: Steam users", () => {
 
 describe.skip("SteamProtocol (LIVE)", () => {
   let steam: Steam;
-  const ps = new PowerShell();
 
   beforeAll(async () => {
     steam = await Steam.create();

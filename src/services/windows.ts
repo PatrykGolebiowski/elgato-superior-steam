@@ -12,6 +12,8 @@ const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
 const regExe = path.join(system32, "reg.exe");
 const tasklistExe = path.join(system32, "tasklist.exe");
 
+const REG_EXPORT_ATTEMPTS = 3;
+
 export type RegistryValues = Record<string, string | number>;
 
 /**
@@ -65,16 +67,24 @@ function unescapeRegString(value: string): string {
  * UTF-16, so values with non-ASCII characters survive regardless of codepage.
  */
 export async function readRegistryKey(key: string): Promise<RegistryValues | null> {
-  const file = path.join(os.tmpdir(), `superior-steam-${randomUUID()}.reg`);
+  // `reg.exe export` occasionally fails with "Unable to write to the file" when
+  // several exports run at the same moment, so a failure is retried.
+  for (let attempt = 1; attempt <= REG_EXPORT_ATTEMPTS; attempt++) {
+    const file = path.join(os.tmpdir(), `superior-steam-${randomUUID()}.reg`);
 
-  try {
-    await execFileAsync(regExe, ["export", key, file, "/y"], { windowsHide: true });
-    return parseRegExport(await fs.readFile(file, "utf16le"));
-  } catch {
-    return null;
-  } finally {
-    await fs.rm(file, { force: true }).catch(() => undefined);
+    try {
+      await execFileAsync(regExe, ["export", key, file, "/y"], { windowsHide: true });
+      return parseRegExport(await fs.readFile(file, "utf16le"));
+    } catch {
+      if (attempt < REG_EXPORT_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, 40 * attempt));
+      }
+    } finally {
+      await fs.rm(file, { force: true }).catch(() => undefined);
+    }
   }
+
+  return null;
 }
 
 /**
@@ -82,11 +92,9 @@ export async function readRegistryKey(key: string): Promise<RegistryValues | nul
  */
 export async function isProcessRunning(imageName: string): Promise<boolean> {
   try {
-    const { stdout } = await execFileAsync(
-      tasklistExe,
-      ["/FI", `IMAGENAME eq ${imageName}`, "/NH", "/FO", "CSV"],
-      { windowsHide: true },
-    );
+    const { stdout } = await execFileAsync(tasklistExe, ["/FI", `IMAGENAME eq ${imageName}`, "/NH", "/FO", "CSV"], {
+      windowsHide: true,
+    });
     // A match is a CSV row starting with the image name; "no tasks" is a localized message.
     return stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`);
   } catch {

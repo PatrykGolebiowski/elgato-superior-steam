@@ -8,13 +8,7 @@ declare module "upng-js" {
    * @param dels Optional array of delays for animated PNGs
    * @returns ArrayBuffer containing the encoded PNG data
    */
-  function encode(
-    imgs: ArrayBuffer[],
-    w: number,
-    h: number,
-    cnum: number,
-    dels?: number[],
-  ): ArrayBuffer;
+  function encode(imgs: ArrayBuffer[], w: number, h: number, cnum: number, dels?: number[]): ArrayBuffer;
 
   /**
    * Decode PNG data

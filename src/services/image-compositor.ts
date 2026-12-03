@@ -9,10 +9,7 @@ const ICON_SIZE = 144;
  * Composites an app icon with an optional grayscale filter.
  * Returns a base64 data URI of the final SVG.
  */
-export function compositeAppIcon(
-  iconBase64: string,
-  options: CompositeOptions = {},
-): string {
+export function compositeAppIcon(iconBase64: string, options: CompositeOptions = {}): string {
   const { grayscale = false } = options;
 
   let filterDefs = "";
