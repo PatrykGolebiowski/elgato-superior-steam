@@ -14,7 +14,6 @@ describe("PowerShell CommandBuilder", () => {
       // Test that the PowerShell class exists and has the expected methods
       expect(ps).toBeDefined();
       expect(ps.getProcess).toBeDefined();
-      expect(ps.readRegistryEntry).toBeDefined();
     });
   });
 });
@@ -30,30 +29,4 @@ describe("PowerShell command patterns", () => {
     expect(Array.isArray(result)).toBe(true);
   });
 
-});
-
-describe("PowerShell registry operations", () => {
-  it("should handle registry read errors gracefully", async () => {
-    const ps = new PowerShell();
-
-    // Try to read a non-existent registry path
-    const result = await ps.readRegistryEntry({
-      path: "HKLM:\\NonExistent\\Test\\Path\\12345",
-    });
-
-    // Should return empty object on error
-    expect(result).toEqual({});
-  });
-
-  it("should read registry entry", async () => {
-    const ps = new PowerShell();
-
-    // Try to read a non-existent registry path
-    const result = await ps.readRegistryEntry({
-      path: "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\",
-    });
-
-    // Should return empty object on error
-    expect(result).toHaveProperty("SystemRoot");
-  });
 });

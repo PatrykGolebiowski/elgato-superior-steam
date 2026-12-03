@@ -4,6 +4,7 @@ import path from "path";
 
 import { getSteam } from "../../src/services/steam-singleton";
 import { PowerShell } from "../../src/services/powershell.js";
+import { readRegistryKey } from "../../src/services/windows";
 import { Steam } from "../../src/services/steam";
 
 describe("Integration: Steam User Registry", () => {
@@ -12,11 +13,11 @@ describe("Integration: Steam User Registry", () => {
 
   beforeAll(async () => {
     steam = await getSteam();
-    const ps = new PowerShell();
-    registryValues = (await ps.readRegistryEntry({
-      path: "HKCU:\\Software\\Valve\\Steam",
-      properties: ["SteamExe", "SteamPath", "AutoLoginUser"],
-    })) as { SteamExe: string; SteamPath: string; AutoLoginUser: string };
+    registryValues = (await readRegistryKey("HKCU\\Software\\Valve\\Steam")) as {
+      SteamExe: string;
+      SteamPath: string;
+      AutoLoginUser: string;
+    };
   });
 
   it("`SteamPath` should match registry", async () => {
