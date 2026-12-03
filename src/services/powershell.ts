@@ -138,21 +138,6 @@ export class PowerShell {
     }
   }
 
-  public async readRegistryEntry(options: RegistryOptions): Promise<Record<string, any>> {
-    const command = new CommandBuilder()
-      .command(`Get-ItemProperty -Path '${options.path}'`)
-      .where(options.filter)
-      .select(...(options.properties || []));
-
-    try {
-      const result = await this.invokeCommand<Record<string, any>>(command, "json");
-      return result || {};
-    } catch (error) {
-      streamDeck.logger.error(`Error reading registry ${options.path}:`, error);
-      return {};
-    }
-  }
-
   public async getProcess(options: ProcessOptions): Promise<Process[]> {
     const command = new CommandBuilder()
       .command(`Get-Process -Name "${options.name}" -ErrorAction SilentlyContinue`)

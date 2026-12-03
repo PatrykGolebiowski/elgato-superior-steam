@@ -7,6 +7,7 @@ import decodeIco from "decode-ico";
 import UPNG from "upng-js";
 
 import { PowerShell } from "./powershell";
+import { isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -25,26 +26,25 @@ class SteamUserRegistry {
       `${SteamUserRegistry.debugPrefix} Creating instance...`,
     );
 
-    const powershell = new PowerShell();
-    const registry = await powershell.readRegistryEntry({
-      path: "HKCU:\\Software\\Valve\\Steam",
-      properties: ["SteamExe", "SteamPath", "AutoLoginUser"],
-    });
+    const registry = await readRegistryKey("HKCU\\Software\\Valve\\Steam");
+    const steamExe = registry?.SteamExe;
+    const steamPath = registry?.SteamPath;
 
     if (
-      Array.isArray(registry) ||
-      !registry ||
-      typeof registry !== "object" ||
-      !(registry as any).SteamPath ||
-      !(registry as any).SteamExe
+      typeof steamExe !== "string" ||
+      typeof steamPath !== "string" ||
+      !steamExe ||
+      !steamPath
     ) {
       throw new Error("Steam installation not found in the registry");
     }
 
+    const autoLoginUser = registry?.AutoLoginUser;
+
     return new SteamUserRegistry(
-      path.normalize((registry as any).SteamExe ?? ""),
-      path.normalize((registry as any).SteamPath ?? ""),
-      (registry as any).AutoLoginUser ?? "",
+      path.normalize(steamExe),
+      path.normalize(steamPath),
+      typeof autoLoginUser === "string" ? autoLoginUser : "",
     );
   }
 
@@ -428,12 +428,7 @@ class SteamProtocol {
   }
 
   async isSteamRunning(): Promise<boolean> {
-    // Exact name: "*steam*" also matches helper processes and unrelated apps.
-    const processes = await this.powershell.getProcess({
-      name: "steam",
-      properties: ["Name"],
-    });
-    return processes.length > 0;
+    return isProcessRunning("steam.exe");
   }
 
   // App actions

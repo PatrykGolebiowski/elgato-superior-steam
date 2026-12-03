@@ -9,10 +9,6 @@ interface ProcessOptions extends QueryOptions {
   name: string;
 }
 
-interface RegistryOptions extends QueryOptions {
-  path: string;
-}
-
 // Return types
 type Process = {
   Name: string;
