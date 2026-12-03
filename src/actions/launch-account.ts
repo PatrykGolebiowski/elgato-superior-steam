@@ -8,18 +8,13 @@ import streamDeck, {
   WillAppearEvent,
 } from "@elgato/streamdeck";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
-import { getSteam, tryGetSteam } from "../services/steam-singleton";
+import { getSteam, isSteamRunningSetting, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
 
 type Settings = {
   accountName: string;
   personaName: string;
 };
-
-async function isSteamRunningSetting(): Promise<boolean> {
-  const globalSettings = await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
-  return globalSettings.steamRunning ?? true;
-}
 
 /**
  * Launch Steam with a specific user account.
@@ -102,8 +97,9 @@ export class LaunchAccount extends SingletonAction<Settings> {
   override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {
     // Handle datasource requests
     if (ev.payload instanceof Object && "event" in ev.payload && ev.payload.event === "steamUsers") {
+      // Reload so newly installed apps / new accounts show up.
       // Always answer, otherwise the property inspector stays on "Loading..."
-      const steam = await tryGetSteam();
+      const steam = await reloadSteam();
       const items: DataSourceResult = (steam?.getLoggedInUsers() ?? []).map((user) => ({
         value: user.accountName,
         label: user.personaName || user.accountName,

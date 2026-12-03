@@ -37,27 +37,49 @@ export async function tryGetSteam(): Promise<Steam | null> {
 }
 
 /**
- * Reset the Steam singleton (dev function - for testing)
+ * Drop the cached Steam instance; the next `getSteam()` re-reads everything.
  */
 export function resetSteam(): void {
   steamPromise = null;
 }
 
 /**
- * Sync plugin global settings with current Steam state.
- * Merges provided overrides with existing settings and updates lastUpdated timestamp.
+ * Re-read registry, library and users (e.g. after a game was installed).
  */
-export async function syncGlobalSettings(
-  overrides?: Partial<PluginGlobalSettings>,
+export async function reloadSteam(): Promise<Steam | null> {
+  resetSteam();
+  return tryGetSteam();
+}
+
+let settingsQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Merge the given values into the plugin's global settings.
+ * Updates are serialized so concurrent callers cannot overwrite each other.
+ */
+export function syncGlobalSettings(
+  overrides: Partial<PluginGlobalSettings>,
 ): Promise<void> {
-  const currentSettings =
+  const run = settingsQueue.then(async () => {
+    const currentSettings =
+      await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
+
+    await streamDeck.settings.setGlobalSettings<PluginGlobalSettings>({
+      steamRunning: currentSettings.steamRunning,
+      clientIcons: currentSettings.clientIcons,
+      ...overrides,
+    });
+  });
+
+  settingsQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Whether Steam is running, as last reported by Stream Deck's application monitoring.
+ */
+export async function isSteamRunningSetting(): Promise<boolean> {
+  const globalSettings =
     await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
-
-  const updatedSettings: PluginGlobalSettings = {
-    ...currentSettings,
-    ...overrides,
-    lastUpdated: new Date().toISOString(),
-  };
-
-  await streamDeck.settings.setGlobalSettings(updatedSettings);
+  return globalSettings.steamRunning ?? true;
 }

@@ -8,7 +8,7 @@ import streamDeck, {
   WillAppearEvent,
 } from "@elgato/streamdeck";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
-import { getSteam, tryGetSteam } from "../services/steam-singleton";
+import { getSteam, isSteamRunningSetting, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 
@@ -20,11 +20,6 @@ type Settings = {
   params?: string;
   actionMode?: ActionMode;
 };
-
-async function isSteamRunningSetting(): Promise<boolean> {
-  const globalSettings = await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
-  return globalSettings.steamRunning ?? true;
-}
 
 /**
  * Get a list of installed Steam apps.
@@ -117,8 +112,9 @@ export class App extends SingletonAction<Settings> {
       "event" in ev.payload &&
       ev.payload.event === "installedApps"
     ) {
+      // Reload so newly installed apps / new accounts show up.
       // Always answer, otherwise the property inspector stays on "Loading..."
-      const steam = await tryGetSteam();
+      const steam = await reloadSteam();
       const items: DataSourceResult = (steam?.getInstalledApps() ?? [])
         .map((app) => ({
           value: String(app.id),

@@ -3,10 +3,11 @@ import streamDeck, { LogLevel } from "@elgato/streamdeck";
 import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
+import { SteamCMD } from "./services/steam-cmd";
 import {
-  getSteam,
   resetSteam,
   syncGlobalSettings,
+  tryGetSteam,
 } from "./services/steam-singleton";
 
 streamDeck.logger.setLevel(LogLevel.INFO);
@@ -21,15 +22,17 @@ process.on("uncaughtException", (error) => {
 
 // Register actions
 const appAction = new App();
+const bigPictureAction = new BigPicture();
 const launchAccountAction = new LaunchAccount();
 
-streamDeck.actions.registerAction(new BigPicture());
+streamDeck.actions.registerAction(bigPictureAction);
 streamDeck.actions.registerAction(appAction);
 streamDeck.actions.registerAction(launchAccountAction);
 
 async function refreshAllIcons(steamRunning: boolean): Promise<void> {
   await Promise.all([
     appAction.refresh(steamRunning),
+    bigPictureAction.refresh(steamRunning),
     launchAccountAction.refresh(steamRunning),
   ]);
 }
@@ -49,7 +52,7 @@ streamDeck.system.onApplicationDidLaunch(async () => {
 streamDeck.system.onApplicationDidTerminate(async () => {
   streamDeck.logger.info("Steam terminated");
   try {
-    await syncGlobalSettings({ steamRunning: false, autoLoginUser: undefined });
+    await syncGlobalSettings({ steamRunning: false });
     await refreshAllIcons(false);
   } catch (error) {
     streamDeck.logger.error(`Failed to handle Steam termination: ${error}`);
@@ -60,18 +63,25 @@ streamDeck.system.onApplicationDidTerminate(async () => {
 streamDeck
   .connect()
   .then(async () => {
-    const steam = await getSteam();
-    const steamRunning = await steam.isSteamRunning();
-    const autoLoginUser = steam.getAutoLoginUser();
-    const steamPath = steam.getSteamPath();
-
-    await syncGlobalSettings({
-      steamRunning,
-      autoLoginUser,
-      steamPath,
+    // Restore known app icon hashes so icons work without network access.
+    const globalSettings =
+      await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
+    SteamCMD.seedClientIcons(globalSettings.clientIcons);
+    SteamCMD.onClientIconsChanged((clientIcons) => {
+      syncGlobalSettings({ clientIcons }).catch((error) => {
+        streamDeck.logger.warn(`Failed to persist client icons: ${error}`);
+      });
     });
 
-    streamDeck.logger.info(`Steam initialized: running=${steamRunning}`);
+    const steam = await tryGetSteam();
+    const steamRunning = steam ? await steam.isSteamRunning() : false;
+
+    await syncGlobalSettings({ steamRunning });
+    await refreshAllIcons(steamRunning);
+
+    streamDeck.logger.info(
+      `Steam initialized: available=${steam !== null}, running=${steamRunning}`,
+    );
   })
   .catch((error) => {
     streamDeck.logger.error(`Failed to initialize Steam: ${error}`);
