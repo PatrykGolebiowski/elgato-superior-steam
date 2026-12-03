@@ -5,6 +5,9 @@ node_modules/
 *.sdPlugin/bin
 *.sdPlugin/logs
 
+# Packaged plugin (built by CI, published to GitHub Releases)
+dist/
+
 # IDE files
 .vscode/
 *.code-workspace
