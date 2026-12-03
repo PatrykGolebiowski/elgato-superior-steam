@@ -28,5 +28,4 @@ describe("PowerShell command patterns", () => {
 
     expect(Array.isArray(result)).toBe(true);
   });
-
 });

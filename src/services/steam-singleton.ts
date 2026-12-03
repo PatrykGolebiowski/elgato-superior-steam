@@ -57,12 +57,9 @@ let settingsQueue: Promise<void> = Promise.resolve();
  * Merge the given values into the plugin's global settings.
  * Updates are serialized so concurrent callers cannot overwrite each other.
  */
-export function syncGlobalSettings(
-  overrides: Partial<PluginGlobalSettings>,
-): Promise<void> {
+export function syncGlobalSettings(overrides: Partial<PluginGlobalSettings>): Promise<void> {
   const run = settingsQueue.then(async () => {
-    const currentSettings =
-      await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
+    const currentSettings = await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
 
     await streamDeck.settings.setGlobalSettings<PluginGlobalSettings>({
       clientIcons: currentSettings.clientIcons,

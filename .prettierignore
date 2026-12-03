@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+logs/
+package-lock.json
+*.sdPlugin/bin/
+*.sdPlugin/ui/shared/
+*.sdPlugin/manifest.json

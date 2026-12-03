@@ -12,7 +12,7 @@ import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services
 import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 
-type ActionMode = 'launch' | 'news' | 'properties' | 'store' | 'community' | 'validate';
+type ActionMode = "launch" | "news" | "properties" | "store" | "community" | "validate";
 
 type Settings = {
   name: string;
@@ -55,9 +55,7 @@ export class App extends SingletonAction<Settings> {
     }
   }
 
-  override async onDidReceiveSettings(
-    ev: DidReceiveSettingsEvent<Settings>,
-  ): Promise<void> {
+  override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<Settings>): Promise<void> {
     const payload = ev.payload.settings;
     if (!payload.id) return;
 
@@ -105,15 +103,9 @@ export class App extends SingletonAction<Settings> {
     );
   }
 
-  override async onSendToPlugin(
-    ev: SendToPluginEvent<JsonValue, Settings>,
-  ): Promise<void> {
+  override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {
     // Handle datasource requests
-    if (
-      ev.payload instanceof Object &&
-      "event" in ev.payload &&
-      ev.payload.event === "installedApps"
-    ) {
+    if (ev.payload instanceof Object && "event" in ev.payload && ev.payload.event === "installedApps") {
       // Reload so newly installed apps / new accounts show up.
       // Always answer, otherwise the property inspector stays on "Loading..."
       const steam = await reloadSteam();
@@ -140,31 +132,29 @@ export class App extends SingletonAction<Settings> {
       return;
     }
 
-    const actionMode = settings.actionMode ?? 'launch';
-    streamDeck.logger.info(
-      `[App] Action '${actionMode}' on app: ${settings.name} (${settings.id})`,
-    );
+    const actionMode = settings.actionMode ?? "launch";
+    streamDeck.logger.info(`[App] Action '${actionMode}' on app: ${settings.name} (${settings.id})`);
 
     try {
       const steam = await getSteam();
 
       switch (actionMode) {
-        case 'launch':
+        case "launch":
           await steam.launchApp(settings.id, settings.params);
           break;
-        case 'news':
+        case "news":
           await steam.openAppNews(settings.id);
           break;
-        case 'properties':
+        case "properties":
           await steam.openAppProperties(settings.id);
           break;
-        case 'store':
+        case "store":
           await steam.openAppStore(settings.id);
           break;
-        case 'community':
+        case "community":
           await steam.openAppCommunity(settings.id);
           break;
-        case 'validate':
+        case "validate":
           await steam.validateApp(settings.id);
           break;
       }

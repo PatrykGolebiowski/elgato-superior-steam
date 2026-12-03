@@ -51,9 +51,7 @@ export class SteamCMD {
     try {
       SteamCMD.clientIconListener?.(Object.fromEntries(SteamCMD.clientIcons));
     } catch (error) {
-      streamDeck.logger.warn(
-        `${SteamCMD.debugPrefix} Failed to persist client icons: ${error}`,
-      );
+      streamDeck.logger.warn(`${SteamCMD.debugPrefix} Failed to persist client icons: ${error}`);
     }
 
     return hash;
@@ -66,43 +64,33 @@ export class SteamCMD {
     }
 
     try {
-      streamDeck.logger.debug(
-        `${SteamCMD.debugPrefix} Fetching app info for app ${appId}`,
-      );
+      streamDeck.logger.debug(`${SteamCMD.debugPrefix} Fetching app info for app ${appId}`);
 
       const response = await fetch(`${SteamCMD.steamCmdApiUrl}/${appId}`, {
         signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) {
-        streamDeck.logger.warn(
-          `${SteamCMD.debugPrefix} Failed to fetch app info: ${response.status}`,
-        );
+        streamDeck.logger.warn(`${SteamCMD.debugPrefix} Failed to fetch app info: ${response.status}`);
         return null;
       }
 
       const data = (await response.json()) as SteamCmdResponse;
 
       if (data.status !== "success") {
-        streamDeck.logger.warn(
-          `${SteamCMD.debugPrefix} API request was not successful: ${data.status}`,
-        );
+        streamDeck.logger.warn(`${SteamCMD.debugPrefix} API request was not successful: ${data.status}`);
         return null;
       }
 
       const app = data?.data?.[appId];
       if (!app) {
-        streamDeck.logger.warn(
-          `${SteamCMD.debugPrefix} No app data found for app ${appId}`,
-        );
+        streamDeck.logger.warn(`${SteamCMD.debugPrefix} No app data found for app ${appId}`);
         return null;
       }
 
       SteamCMD.cache.set(appId, app);
       return app;
     } catch (error) {
-      streamDeck.logger.warn(
-        `${SteamCMD.debugPrefix} Error fetching app info: ${error}`,
-      );
+      streamDeck.logger.warn(`${SteamCMD.debugPrefix} Error fetching app info: ${error}`);
       return null;
     }
   }

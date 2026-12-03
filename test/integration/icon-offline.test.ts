@@ -11,9 +11,7 @@ describe("Integration: app icon without network", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
 
     const steam = await Steam.create();
-    const icons = await Promise.all(
-      steam.getInstalledApps().map((app) => steam.getAppIconBase64(String(app.id))),
-    );
+    const icons = await Promise.all(steam.getInstalledApps().map((app) => steam.getAppIconBase64(String(app.id))));
 
     if (icons.length === 0) return;
     // Not every app has a cached icon, but at least one installed app should.

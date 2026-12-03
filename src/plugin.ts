@@ -4,12 +4,7 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
-import {
-  resetSteam,
-  setSteamRunning,
-  syncGlobalSettings,
-  tryGetSteam,
-} from "./services/steam-singleton";
+import { resetSteam, setSteamRunning, syncGlobalSettings, tryGetSteam } from "./services/steam-singleton";
 
 streamDeck.logger.setLevel(LogLevel.INFO);
 
@@ -65,8 +60,7 @@ streamDeck
   .connect()
   .then(async () => {
     // Restore known app icon hashes so icons work without network access.
-    const globalSettings =
-      await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
+    const globalSettings = await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
     SteamCMD.seedClientIcons(globalSettings.clientIcons);
     SteamCMD.onClientIconsChanged((clientIcons) => {
       syncGlobalSettings({ clientIcons }).catch((error) => {
@@ -80,9 +74,7 @@ streamDeck
     setSteamRunning(steamRunning);
     await refreshAllIcons(steamRunning);
 
-    streamDeck.logger.info(
-      `Steam initialized: available=${steam !== null}, running=${steamRunning}`,
-    );
+    streamDeck.logger.info(`Steam initialized: available=${steam !== null}, running=${steamRunning}`);
   })
   .catch((error) => {
     streamDeck.logger.error(`Failed to initialize Steam: ${error}`);

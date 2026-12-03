@@ -128,9 +128,10 @@ export class PowerShell {
           return undefined as T;
         case "text":
           return stdout.trim() as T;
-        case "json":
+        case "json": {
           const trimmed = stdout.trim();
           return trimmed ? JSON.parse(trimmed) : ([] as T);
+        }
       }
     } catch (error) {
       streamDeck.logger.error(`${this.debugPrefix} Command failed:`, error);

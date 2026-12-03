@@ -2,10 +2,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { SteamCMD } from "../../src/services/steam-cmd";
 
 function apiResponse(appId: string, clienticon: string): Response {
-  return new Response(
-    JSON.stringify({ status: "success", data: { [appId]: { common: { clienticon } } } }),
-    { status: 200 },
-  );
+  return new Response(JSON.stringify({ status: "success", data: { [appId]: { common: { clienticon } } } }), {
+    status: 200,
+  });
 }
 
 describe("SteamCMD client icons", () => {
