@@ -1,4 +1,4 @@
-import streamDeck, { LogLevel } from "@elgato/streamdeck";
+import streamDeck from "@elgato/streamdeck";
 
 import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
@@ -6,7 +6,7 @@ import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
 import { resetSteam, setSteamRunning, syncGlobalSettings, tryGetSteam } from "./services/steam-singleton";
 
-streamDeck.logger.setLevel(LogLevel.INFO);
+streamDeck.logger.setLevel("info");
 
 // Last line of defence: a stray rejection must never take the plugin process down.
 process.on("unhandledRejection", (reason) => {
