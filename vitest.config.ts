@@ -4,9 +4,8 @@ export default defineConfig({
   test: {
     environment: 'node',
 
-    // The Stream Deck SDK's file logger rotates files in ./logs on import;
-    // parallel workers race on that directory.
-    fileParallelism: false,
+    // Replaces the Stream Deck SDK with a stub (see test/setup.ts)
+    setupFiles: ['test/setup.ts'],
 
     // Include test files
     include: ['test/**/*.{test,spec}.{js,ts}'],

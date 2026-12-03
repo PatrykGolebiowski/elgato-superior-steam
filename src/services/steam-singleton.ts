@@ -65,7 +65,6 @@ export function syncGlobalSettings(
       await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
 
     await streamDeck.settings.setGlobalSettings<PluginGlobalSettings>({
-      steamRunning: currentSettings.steamRunning,
       clientIcons: currentSettings.clientIcons,
       ...overrides,
     });
@@ -75,11 +74,19 @@ export function syncGlobalSettings(
   return run;
 }
 
+// Assume Steam is running until the first check completes, so keys are not
+// grayed out for a moment on startup.
+let steamRunning = true;
+
 /**
- * Whether Steam is running, as last reported by Stream Deck's application monitoring.
+ * Whether Steam is running, as last reported by the startup check and
+ * Stream Deck's application monitoring. Kept in memory: it is read on every
+ * key appearance and must not cost a round trip to Stream Deck.
  */
-export async function isSteamRunningSetting(): Promise<boolean> {
-  const globalSettings =
-    await streamDeck.settings.getGlobalSettings<PluginGlobalSettings>();
-  return globalSettings.steamRunning ?? true;
+export function getSteamRunning(): boolean {
+  return steamRunning;
+}
+
+export function setSteamRunning(running: boolean): void {
+  steamRunning = running;
 }

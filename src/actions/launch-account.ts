@@ -8,7 +8,7 @@ import streamDeck, {
   WillAppearEvent,
 } from "@elgato/streamdeck";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
-import { getSteam, isSteamRunningSetting, reloadSteam, tryGetSteam } from "../services/steam-singleton";
+import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
 
 type Settings = {
@@ -42,7 +42,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
       const user = steam?.getLoggedInUsers().find((user) => user.accountName === payload.accountName);
 
       if (user) {
-        await ev.action.setImage(this.avatarImage(user, await isSteamRunningSetting()));
+        await ev.action.setImage(this.avatarImage(user, getSteamRunning()));
       }
     } catch (error) {
       streamDeck.logger.error(`[LaunchAccount] Failed to restore avatar: ${error}`);
@@ -65,7 +65,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
         }
 
         // Set the avatar image
-        await ev.action.setImage(this.avatarImage(user, await isSteamRunningSetting()));
+        await ev.action.setImage(this.avatarImage(user, getSteamRunning()));
       }
     } catch (error) {
       streamDeck.logger.error(`[LaunchAccount] Failed to apply settings: ${error}`);
@@ -79,19 +79,21 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const steam = await tryGetSteam();
     if (!steam) return;
 
-    for (const action of this.actions) {
-      try {
-        const settings = await action.getSettings();
-        if (!settings.accountName) continue;
+    await Promise.all(
+      [...this.actions].map(async (action) => {
+        try {
+          const settings = await action.getSettings();
+          if (!settings.accountName) return;
 
-        const user = steam.getLoggedInUsers().find((u) => u.accountName === settings.accountName);
-        if (user) {
-          await action.setImage(this.avatarImage(user, steamRunning));
+          const user = steam.getLoggedInUsers().find((u) => u.accountName === settings.accountName);
+          if (user) {
+            await action.setImage(this.avatarImage(user, steamRunning));
+          }
+        } catch (error) {
+          streamDeck.logger.error(`[LaunchAccount] Failed to refresh avatar: ${error}`);
         }
-      } catch (error) {
-        streamDeck.logger.error(`[LaunchAccount] Failed to refresh avatar: ${error}`);
-      }
-    }
+      }),
+    );
   }
 
   override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {

@@ -6,7 +6,7 @@ import streamDeck, {
   WillAppearEvent,
   WillDisappearEvent,
 } from "@elgato/streamdeck";
-import { getSteam, isSteamRunningSetting, tryGetSteam } from "../services/steam-singleton";
+import { getSteam, getSteamRunning, tryGetSteam } from "../services/steam-singleton";
 
 const DISABLED_IMAGE = "imgs/actions/steam/big_screen_disabled.svg";
 const POLL_INTERVAL_MS = 5000;
@@ -70,7 +70,7 @@ export class BigPicture extends SingletonAction {
       this.polling = true;
       try {
         // Nothing to check while Steam is off; launch/terminate events handle that.
-        if (await isSteamRunningSetting()) {
+        if (getSteamRunning()) {
           await this.refresh(true);
         }
       } catch (error) {
@@ -94,7 +94,7 @@ export class BigPicture extends SingletonAction {
     this.startPolling();
 
     try {
-      await this.refresh(await isSteamRunningSetting());
+      await this.refresh(getSteamRunning());
     } catch (error) {
       streamDeck.logger.error(`[BigPicture] Failed to read state: ${error}`);
     }
