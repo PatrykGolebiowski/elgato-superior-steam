@@ -13,6 +13,17 @@ import { SteamCMD } from "./steam-cmd";
 
 const STEAM_REGISTRY_KEY = "HKCU\\Software\\Valve\\Steam";
 
+/**
+ * Split a command line into arguments; double quotes keep an argument with spaces together.
+ */
+export function splitArguments(commandLine: string): string[] {
+  const args: string[] = [];
+  for (const match of commandLine.matchAll(/"([^"]*)"|(\S+)/g)) {
+    args.push(match[1] ?? match[2]);
+  }
+  return args;
+}
+
 class SteamUserRegistry {
   private static readonly debugPrefix = "[SteamUserRegistry]";
 
@@ -305,7 +316,11 @@ class SteamProtocol {
   }
 
   // Steam control
-  async startSteam(accountName?: string): Promise<void> {
+  /**
+   * Start Steam, optionally signed in as one of the accounts remembered on this PC.
+   * Switching account restarts Steam. `extraArguments` are passed on to steam.exe.
+   */
+  async startSteam(accountName?: string, extraArguments: string[] = []): Promise<void> {
     if (accountName) {
       streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam as user '${accountName}'...`);
 
@@ -321,7 +336,7 @@ class SteamProtocol {
         }
       }
 
-      await openApp(this.steamExe, { arguments: ["-login", accountName] });
+      await openApp(this.steamExe, { arguments: ["-login", accountName, ...extraArguments] });
     } else {
       streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam...`);
       await open(this.steamExe, { wait: false });
@@ -575,8 +590,30 @@ export class Steam {
     await this.protocol.exitBigPicture();
   }
 
-  async launchApp(id: string, params?: string): Promise<void> {
+  /**
+   * Launch an app. With `accountName`, the app is launched as that account:
+   * if Steam is signed in as someone else (or is closed), Steam is restarted
+   * as that account first.
+   */
+  async launchApp(id: string, params?: string, accountName?: string): Promise<void> {
+    if (accountName && !(await this.isSignedInAs(accountName))) {
+      await this.protocol.startSteam(accountName, ["-applaunch", id, ...splitArguments(params ?? "")]);
+      return;
+    }
+
     await this.protocol.launchApp(id, params);
+  }
+
+  /**
+   * Whether Steam is running and signed in as the given account.
+   */
+  private async isSignedInAs(accountName: string): Promise<boolean> {
+    if (!(await this.isSteamRunning())) return false;
+
+    // Read again: the account may have been switched since Steam's config was loaded.
+    const registry = await readRegistryKey(STEAM_REGISTRY_KEY);
+    const current = registry?.AutoLoginUser;
+    return typeof current === "string" && current.toLowerCase() === accountName.toLowerCase();
   }
 
   async openAppNews(id: string): Promise<void> {

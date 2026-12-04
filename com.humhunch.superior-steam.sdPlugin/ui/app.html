@@ -35,13 +35,27 @@
       <sdpi-textfield id="params" setting="params" placeholder="Optional launch parameters"></sdpi-textfield>
     </sdpi-item>
 
+    <sdpi-item label="Account">
+      <sdpi-select
+        id="accountName"
+        setting="accountName"
+        datasource="steamUsers"
+        default="@current"
+        loading="Loading accounts..."
+      >
+      </sdpi-select>
+    </sdpi-item>
+
     <script>
       const actionMode = document.getElementById("actionMode");
       const params = document.getElementById("params");
+      const accountName = document.getElementById("accountName");
 
-      // Launch parameters only apply to the "Launch" action.
+      // Launch parameters and the account only apply to the "Launch" action.
       function updateParamsState() {
-        params.disabled = (actionMode.value || "launch") !== "launch";
+        const launching = (actionMode.value || "launch") === "launch";
+        params.disabled = !launching;
+        accountName.disabled = !launching;
       }
 
       // sdpi components fire "valuechange" for user input and when settings load.
