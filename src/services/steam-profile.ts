@@ -2,12 +2,12 @@ import streamDeck from "@elgato/streamdeck";
 import UPNG from "upng-js";
 
 /**
- * The avatar frame a Steam account has equipped, decoded into still images.
+ * An avatar with the account's avatar frame drawn around it, ready to show on a key.
  */
-export type AvatarFrame = {
-  /** Frames as PNG data URIs; a single entry for a frame that is not animated. */
-  frames: string[];
-  /** Time each entry of `frames` is shown, in milliseconds. */
+export type FramedAvatar = {
+  /** PNG data URIs; a single entry when not animated. */
+  images: string[];
+  /** Time each entry of `images` is shown, in milliseconds (0 when not animated). */
   frameDelayMs: number;
 };
 
@@ -20,27 +20,33 @@ const DOWNLOAD_TIMEOUT_MS = 20000;
 // Do not ask again right away for an account without a frame, or while offline.
 const RETRY_AFTER_MS = 10 * 60 * 1000;
 
-// Steam animates frames at 30 fps; a key is redrawn by sending it a whole image,
-// so the animation is thinned out to about this rate.
-const TARGET_FRAME_DELAY_MS = 100;
-const MAX_FRAMES = 90;
+// Stream Deck key icon size
+const ICON_SIZE = 144;
+// Steam draws an avatar frame larger than the avatar it surrounds (224 px around 184 px).
+const FRAME_TO_AVATAR_RATIO = 224 / 184;
 
-type CacheEntry = { frame: AvatarFrame | null; fetchedAt: number };
+// Steam animates frames at 30 fps, and so do we: every image is a small, ready-made
+// PNG, so a key can take them at that rate. Faster sources are thinned out to this.
+const MIN_FRAME_DELAY_MS = 33;
+// Upper bound on the images kept in memory per avatar (6 s at 30 fps).
+const MAX_FRAMES = 180;
+
+type CacheEntry = { png: ArrayBuffer | null; fetchedAt: number };
 
 const cache = new Map<string, CacheEntry>();
-const pending = new Map<string, Promise<AvatarFrame | null>>();
+const pending = new Map<string, Promise<ArrayBuffer | null>>();
 
 /**
- * Pick which frames of an animation to keep so it plays at about `TARGET_FRAME_DELAY_MS`
- * per frame, and how long each kept frame is shown.
+ * Pick which frames of an animation to keep so it plays no faster than
+ * `MIN_FRAME_DELAY_MS` per frame and fits `MAX_FRAMES`, and how long each kept frame is shown.
  */
 export function thinOutFrames(frameCount: number, delayMs: number): { indexes: number[]; frameDelayMs: number } {
   if (frameCount <= 1) {
     return { indexes: frameCount === 1 ? [0] : [], frameDelayMs: 0 };
   }
 
-  const delay = delayMs > 0 ? delayMs : TARGET_FRAME_DELAY_MS;
-  let step = Math.max(1, Math.round(TARGET_FRAME_DELAY_MS / delay));
+  const delay = delayMs > 0 ? delayMs : 100;
+  let step = Math.max(1, Math.round(MIN_FRAME_DELAY_MS / delay));
   // A very long animation is thinned out further rather than held in memory in full.
   step = Math.max(step, Math.ceil(frameCount / MAX_FRAMES));
 
@@ -53,32 +59,141 @@ export function thinOutFrames(frameCount: number, delayMs: number): { indexes: n
 }
 
 /**
- * Decode a (possibly animated) PNG into still PNG data URIs.
- *
- * Encoding the frames of a real avatar frame takes a second or two, so the
- * work is spread out to keep the plugin responsive meanwhile.
+ * Resize RGBA pixels with bilinear interpolation (alpha-weighted).
  */
-export async function decodeAvatarFrame(png: ArrayBuffer): Promise<AvatarFrame | null> {
-  const image = UPNG.decode(png);
-  const rgbaFrames = UPNG.toRGBA8(image);
-  if (rgbaFrames.length === 0) return null;
+export function resizeRgba(
+  source: Uint8Array,
+  sourceWidth: number,
+  sourceHeight: number,
+  width: number,
+  height: number,
+): Uint8Array {
+  const target = new Uint8Array(width * height * 4);
+  const scaleX = sourceWidth / width;
+  const scaleY = sourceHeight / height;
 
-  const { indexes, frameDelayMs } = thinOutFrames(rgbaFrames.length, image.frames[0]?.delay ?? 0);
+  for (let y = 0; y < height; y++) {
+    const sy = Math.min(sourceHeight - 1, Math.max(0, (y + 0.5) * scaleY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(sourceHeight - 1, y0 + 1);
+    const wy = sy - y0;
 
-  const frames: string[] = [];
+    for (let x = 0; x < width; x++) {
+      const sx = Math.min(sourceWidth - 1, Math.max(0, (x + 0.5) * scaleX - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(sourceWidth - 1, x0 + 1);
+      const wx = sx - x0;
+
+      const i00 = (y0 * sourceWidth + x0) * 4;
+      const i10 = (y0 * sourceWidth + x1) * 4;
+      const i01 = (y1 * sourceWidth + x0) * 4;
+      const i11 = (y1 * sourceWidth + x1) * 4;
+      const o = (y * width + x) * 4;
+
+      // Weight every pixel by its alpha, so the (arbitrary) colour of transparent
+      // pixels does not bleed into the edges of what is drawn next to them.
+      const w00 = (1 - wx) * (1 - wy) * source[i00 + 3];
+      const w10 = wx * (1 - wy) * source[i10 + 3];
+      const w01 = (1 - wx) * wy * source[i01 + 3];
+      const w11 = wx * wy * source[i11 + 3];
+      const alpha = w00 + w10 + w01 + w11;
+
+      if (alpha > 0) {
+        for (let c = 0; c < 3; c++) {
+          const sum = source[i00 + c] * w00 + source[i10 + c] * w10 + source[i01 + c] * w01 + source[i11 + c] * w11;
+          target[o + c] = Math.round(sum / alpha);
+        }
+      }
+      target[o + 3] = Math.round(alpha);
+    }
+  }
+
+  return target;
+}
+
+/**
+ * Draw `overlay` over `base` (both RGBA, same size) into a new buffer.
+ */
+export function blendOver(base: Uint8Array, overlay: Uint8Array): Uint8Array {
+  const result = new Uint8Array(base.length);
+
+  for (let i = 0; i < base.length; i += 4) {
+    const overlayAlpha = overlay[i + 3] / 255;
+    const baseAlpha = (base[i + 3] / 255) * (1 - overlayAlpha);
+    const alpha = overlayAlpha + baseAlpha;
+
+    if (alpha > 0) {
+      for (let c = 0; c < 3; c++) {
+        result[i + c] = Math.round((overlay[i + c] * overlayAlpha + base[i + c] * baseAlpha) / alpha);
+      }
+    }
+    result[i + 3] = Math.round(alpha * 255);
+  }
+
+  return result;
+}
+
+function toPngDataUri(rgba: Uint8Array, width: number, height: number): string {
+  const pixels = rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength) as ArrayBuffer;
+  const encoded = UPNG.encode([pixels], width, height, 0);
+  return `data:image/png;base64,${Buffer.from(encoded).toString("base64")}`;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+/**
+ * Draw an avatar with its (possibly animated) avatar frame around it.
+ *
+ * Every image is a finished key-sized PNG: Stream Deck only has to show it,
+ * which is what makes a smooth animation affordable. With `animated: false`
+ * only the first frame is drawn.
+ *
+ * Drawing a full animation takes a second or two, so the work is spread out
+ * to keep the plugin responsive meanwhile.
+ */
+export async function renderFramedAvatar(
+  avatarPng: Uint8Array,
+  framePng: ArrayBuffer,
+  options: { animated: boolean },
+): Promise<FramedAvatar> {
+  const avatarImage = UPNG.decode(toArrayBuffer(avatarPng));
+  const avatarPixels = new Uint8Array(UPNG.toRGBA8(avatarImage)[0]);
+
+  // The avatar, inset on an otherwise transparent key-sized canvas.
+  const avatarSize = Math.round(ICON_SIZE / FRAME_TO_AVATAR_RATIO);
+  const offset = Math.round((ICON_SIZE - avatarSize) / 2);
+  const inset = resizeRgba(avatarPixels, avatarImage.width, avatarImage.height, avatarSize, avatarSize);
+  const canvas = new Uint8Array(ICON_SIZE * ICON_SIZE * 4);
+  for (let y = 0; y < avatarSize; y++) {
+    const row = inset.subarray(y * avatarSize * 4, (y + 1) * avatarSize * 4);
+    canvas.set(row, ((y + offset) * ICON_SIZE + offset) * 4);
+  }
+
+  const frameImage = UPNG.decode(framePng);
+  const framePixels = UPNG.toRGBA8(frameImage);
+  const thinned = thinOutFrames(framePixels.length, frameImage.frames[0]?.delay ?? 0);
+  const indexes = options.animated ? thinned.indexes : thinned.indexes.slice(0, 1);
+
+  const images: string[] = [];
   for (const index of indexes) {
-    const rgba = new Uint8Array(rgbaFrames[index]);
-    const pixels = rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength) as ArrayBuffer;
-    const encoded = UPNG.encode([pixels], image.width, image.height, 0);
-    frames.push(`data:image/png;base64,${Buffer.from(encoded).toString("base64")}`);
+    const frame = resizeRgba(
+      new Uint8Array(framePixels[index]),
+      frameImage.width,
+      frameImage.height,
+      ICON_SIZE,
+      ICON_SIZE,
+    );
+    images.push(toPngDataUri(blendOver(canvas, frame), ICON_SIZE, ICON_SIZE));
 
     await new Promise((resolve) => setImmediate(resolve));
   }
 
-  return { frames, frameDelayMs };
+  return { images, frameDelayMs: images.length > 1 ? thinned.frameDelayMs : 0 };
 }
 
-async function fetchAvatarFrame(steamId64: string): Promise<AvatarFrame | null> {
+async function fetchAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> {
   const itemsResponse = await fetch(`${EQUIPPED_ITEMS_URL}?steamid=${encodeURIComponent(steamId64)}`, {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -102,19 +217,20 @@ async function fetchAvatarFrame(steamId64: string): Promise<AvatarFrame | null> 
     throw new Error(`Avatar frame download answered ${imageResponse.status}`);
   }
 
-  return decodeAvatarFrame(await imageResponse.arrayBuffer());
+  return imageResponse.arrayBuffer();
 }
 
 /**
- * The avatar frame an account has equipped, or `null` when it has none or it
- * cannot be fetched (offline, private profile, ...). Results are kept in memory.
+ * The avatar frame an account has equipped, as the (possibly animated) PNG Steam
+ * serves, or `null` when it has none or it cannot be fetched (offline, ...).
+ * Results are kept in memory.
  */
-export function getAvatarFrame(steamId64: string): Promise<AvatarFrame | null> {
+export function getAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> {
   if (!/^\d+$/.test(steamId64)) return Promise.resolve(null);
 
   const cached = cache.get(steamId64);
-  if (cached && (cached.frame || Date.now() - cached.fetchedAt < RETRY_AFTER_MS)) {
-    return Promise.resolve(cached.frame);
+  if (cached && (cached.png || Date.now() - cached.fetchedAt < RETRY_AFTER_MS)) {
+    return Promise.resolve(cached.png);
   }
 
   const running = pending.get(steamId64);
@@ -125,10 +241,10 @@ export function getAvatarFrame(steamId64: string): Promise<AvatarFrame | null> {
       streamDeck.logger.warn(`[SteamProfile] Failed to get the avatar frame: ${error}`);
       return null;
     })
-    .then((frame) => {
-      cache.set(steamId64, { frame, fetchedAt: Date.now() });
+    .then((png) => {
+      cache.set(steamId64, { png, fetchedAt: Date.now() });
       pending.delete(steamId64);
-      return frame;
+      return png;
     });
 
   pending.set(steamId64, request);
