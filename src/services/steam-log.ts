@@ -5,14 +5,16 @@ import fs from "fs/promises";
  *
  * - `uiMode`: Steam switched between the desktop client and Big Picture.
  * - `apps`: an app started or stopped; the running app has to be read again.
+ *   `stoppedAppIds` lists the apps Steam reported as no longer running.
  */
-export type SteamLogEvent = { type: "uiMode"; bigPicture: boolean } | { type: "apps" };
+export type SteamLogEvent = { type: "uiMode"; bigPicture: boolean } | { type: "apps"; stoppedAppIds: string[] };
 
 // UI mode Steam logs for Big Picture (the desktop client is 7).
 const BIG_PICTURE_UI_MODE = 4;
 
 const uiModePattern = /\bUI mode \(\d+->(\d+)\)/;
-const appsPattern = /\b(?:AppID \d+ (?:adding PID|no longer tracking PID)|Remove \d+ from running list)\b/;
+const stoppedPattern = /\bRemove (\d+) from running list\b/;
+const appsPattern = /\bAppID \d+ (?:adding PID|no longer tracking PID)\b/;
 
 /**
  * Parse one line of `gameprocess_log.txt`, e.g.
@@ -27,8 +29,13 @@ export function parseSteamLogLine(line: string): SteamLogEvent | null {
     return { type: "uiMode", bigPicture: Number(uiMode[1]) === BIG_PICTURE_UI_MODE };
   }
 
+  const stopped = stoppedPattern.exec(line);
+  if (stopped) {
+    return { type: "apps", stoppedAppIds: [stopped[1]] };
+  }
+
   if (appsPattern.test(line)) {
-    return { type: "apps" };
+    return { type: "apps", stoppedAppIds: [] };
   }
 
   return null;
@@ -154,6 +161,7 @@ export class SteamLogWatcher {
 
   private report(lines: string[]): void {
     let apps = false;
+    const stoppedAppIds = new Set<string>();
 
     for (const line of lines) {
       const event = parseSteamLogLine(line);
@@ -162,13 +170,14 @@ export class SteamLogWatcher {
       if (event.type === "apps") {
         // An app starting or stopping logs several lines; one report is enough.
         apps = true;
+        event.stoppedAppIds.forEach((appId) => stoppedAppIds.add(appId));
       } else {
         this.onEvent(event);
       }
     }
 
     if (apps) {
-      this.onEvent({ type: "apps" });
+      this.onEvent({ type: "apps", stoppedAppIds: [...stoppedAppIds] });
     }
   }
 

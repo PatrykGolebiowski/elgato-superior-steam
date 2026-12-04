@@ -62,7 +62,7 @@ function watchSteamLog(file: string): void {
       return;
     }
 
-    void appAction.checkRunningApp();
+    void appAction.appsChanged(event.stoppedAppIds);
     setTimeout(() => void appAction.checkRunningApp(), RUNNING_APP_RECHECK_MS);
   });
   logWatcher.start();

@@ -27,12 +27,18 @@ describe("parseSteamLogLine", () => {
     const lines = [
       '[2026-12-04 09:13:55] AppID 632360 adding PID 22592 as a tracked process ""C:\\Games\\Game.exe""',
       "[2026-12-04 10:52:04] AppID 632360 no longer tracking PID 2396, exit code 0",
-      "[2026-12-04 10:52:04] Remove 632360 from running list",
     ];
 
     for (const line of lines) {
-      expect(parseSteamLogLine(line)).toEqual({ type: "apps" });
+      expect(parseSteamLogLine(line)).toEqual({ type: "apps", stoppedAppIds: [] });
     }
+  });
+
+  it("reports which app stopped", () => {
+    expect(parseSteamLogLine("[2026-12-04 10:52:04] Remove 632360 from running list")).toEqual({
+      type: "apps",
+      stoppedAppIds: ["632360"],
+    });
   });
 
   it("ignores everything else", () => {
@@ -93,7 +99,20 @@ describe("SteamLogWatcher", () => {
     );
     await watcher.poll();
 
-    expect(events).toEqual([{ type: "apps" }]);
+    expect(events).toEqual([{ type: "apps", stoppedAppIds: [] }]);
+  });
+
+  it("collects the apps that stopped", async () => {
+    await fs.writeFile(file, "");
+    await watcher.poll();
+
+    await fs.appendFile(
+      file,
+      "[x] AppID 1 no longer tracking PID 2, exit code 0\r\n[x] Remove 1 from running list\r\n[x] Remove 7 from running list\r\n",
+    );
+    await watcher.poll();
+
+    expect(events).toEqual([{ type: "apps", stoppedAppIds: ["1", "7"] }]);
   });
 
   it("waits for a line to be complete", async () => {
