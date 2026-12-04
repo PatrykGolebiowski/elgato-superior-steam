@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { compositeAppIcon } from "../../src/services/image-compositor";
 import {
   parseContentLogLine,
-  parseDownloadProgress,
-  readUpdateStates,
+  parseDepotChunksLine,
+  parseDepotState,
+  readContentLog,
+  readDownloadProgress,
   updateStateFromFlags,
 } from "../../src/services/steam-content";
 import { LogFollower } from "../../src/services/steam-log";
@@ -66,18 +68,74 @@ describe("updateStateFromFlags", () => {
   });
 });
 
-describe("parseDownloadProgress", () => {
-  const manifest = (done: string, total: string): string =>
-    `"AppState"\n{\n\t"appid"\t\t"250820"\n\t"BytesToDownload"\t\t"${total}"\n\t"BytesDownloaded"\t\t"${done}"\n}\n`;
-
-  it("gives the downloaded share", () => {
-    expect(parseDownloadProgress(manifest("250", "1000"))).toBe(0.25);
-    expect(parseDownloadProgress(manifest("1000", "1000"))).toBe(1);
+describe("parseDepotChunksLine", () => {
+  it("reads how many chunks a depot has", () => {
+    expect(
+      parseDepotChunksLine("[2026-12-04 19:39:54] Downloading 65521 chunks for depot 1091501 (3524634124112875626)"),
+    ).toEqual({ depotId: "1091501", chunks: 65521 });
   });
 
-  it("gives nothing when there is nothing to download", () => {
-    expect(parseDownloadProgress(manifest("0", "0"))).toBeNull();
-    expect(parseDownloadProgress('"AppState"\n{\n}\n')).toBeNull();
+  it("ignores everything else", () => {
+    expect(parseDepotChunksLine("[2026-12-04 19:41:06] Current download rate: 898.845 Mbps")).toBeNull();
+  });
+});
+
+/** A depot state file as Steam writes it: header, then one record per finished chunk. */
+function depotState(bytes: number, chunksDone: number): Buffer {
+  const file = Buffer.alloc(24 + chunksDone * 24);
+  file.write("MO42", 0, "latin1");
+  file.writeBigUInt64LE(BigInt(bytes), 16);
+  return file;
+}
+
+describe("parseDepotState", () => {
+  it("reads the depot size and the finished chunks", () => {
+    const file = depotState(66818683782, 27735);
+
+    expect(parseDepotState(file.subarray(0, 24), file.length)).toEqual({ bytes: 66818683782, chunksDone: 27735 });
+  });
+
+  it("rejects a file that is not a depot state", () => {
+    expect(parseDepotState(Buffer.alloc(24), 24)).toBeNull();
+    expect(parseDepotState(Buffer.from("MO42"), 4)).toBeNull();
+  });
+});
+
+describe("readDownloadProgress", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "superior-steam-downloading-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("weighs the depots of an app by their size", async () => {
+    // 3000 bytes in 30 chunks, 10 done; 1000 bytes in 10 chunks, none done
+    await fs.writeFile(path.join(dir, "state_10_11.patch"), depotState(3000, 10));
+    await fs.writeFile(path.join(dir, "state_10_12.patch"), depotState(1000, 0));
+    await fs.writeFile(path.join(dir, "state_20_21.patch"), depotState(5000, 50)); // another app
+
+    const chunks = new Map([
+      ["11", 30],
+      ["12", 10],
+    ]);
+
+    expect(await readDownloadProgress(dir, "10", chunks)).toBeCloseTo(0.25);
+  });
+
+  it("estimates a depot whose chunk count is unknown", async () => {
+    // 10 MiB is 10 chunks of at most 1 MiB
+    await fs.writeFile(path.join(dir, "state_10_11.patch"), depotState(10 * 1024 * 1024, 5));
+
+    expect(await readDownloadProgress(dir, "10", new Map())).toBeCloseTo(0.5);
+  });
+
+  it("gives nothing for an app that is not being downloaded", async () => {
+    expect(await readDownloadProgress(dir, "10", new Map())).toBeNull();
+    expect(await readDownloadProgress(path.join(dir, "missing"), "10", new Map())).toBeNull();
   });
 });
 
@@ -100,19 +158,26 @@ describe("content log on disk", () => {
       [
         "[x] AppID 10 state changed : Update Required,Fully Installed,",
         "[x] AppID 20 state changed : Update Required,Fully Installed,Update Queued,Update Running,",
+        "[x] Downloading 500 chunks for depot 21 (123)",
         "[x] AppID 10 state changed : Fully Installed,",
         "",
       ].join("\r\n"),
     );
 
-    expect([...(await readUpdateStates(file))]).toEqual([
+    const { states, depotChunks } = await readContentLog(file);
+
+    expect([...states]).toEqual([
       ["10", "none"],
       ["20", "updating"],
     ]);
+    expect([...depotChunks]).toEqual([["21", 500]]);
   });
 
   it("gives nothing without a log", async () => {
-    expect((await readUpdateStates(file)).size).toBe(0);
+    const { states, depotChunks } = await readContentLog(file);
+
+    expect(states.size).toBe(0);
+    expect(depotChunks.size).toBe(0);
   });
 
   it("follows lines as they are written", async () => {
@@ -143,10 +208,28 @@ describe("compositeAppIcon", () => {
     const image = svg(compositeAppIcon(icon, { updateState: "pending", progress: 0.5 }));
 
     expect(image).toContain("<circle");
-    expect(image).not.toContain('width="60"'); // no progress bar before the download runs
+    expect(image).not.toContain("clipPath"); // nothing is filling up yet
   });
 
-  it("draws the download progress of an app being updated", () => {
-    expect(svg(compositeAppIcon(icon, { updateState: "updating", progress: 0.5 }))).toContain('width="60"');
+  it("fills the icon of an app being downloaded up to its progress", () => {
+    const image = svg(compositeAppIcon(icon, { updateState: "updating", progress: 0.5 }));
+
+    expect(image).toContain("clipPath");
+    expect(image).toContain(">50%<");
+    expect(image).toContain("M0 72.0L"); // the water's surface starts half way up
+    expect(image).not.toContain("<circle");
+  });
+
+  it("moves the wave of an app being downloaded, not of a paused one", () => {
+    const frame = (updateState: "updating" | "paused", wavePhase: number): string =>
+      compositeAppIcon(icon, { updateState, progress: 0.5, wavePhase });
+
+    expect(frame("updating", 0.25)).not.toBe(frame("updating", 0.5));
+    expect(frame("paused", 0.25)).toBe(frame("paused", 0.5));
+    expect(svg(frame("paused", 0))).toContain("<circle"); // the pause badge
+  });
+
+  it("shows no percentage while the progress is unknown", () => {
+    expect(svg(compositeAppIcon(icon, { updateState: "updating" }))).not.toContain("%<");
   });
 });

@@ -6,7 +6,7 @@ import * as VDF from "@node-steam/vdf";
 import decodeIco from "decode-ico";
 import UPNG from "upng-js";
 
-import { AppUpdateState, parseDownloadProgress, readUpdateStates, updateStateFromFlags } from "./steam-content";
+import { AppUpdateState, readContentLog, readDownloadProgress, updateStateFromFlags } from "./steam-content";
 import { readBigPictureState } from "./steam-log";
 import { isProcessRunning, readRegistryKey } from "./windows";
 
@@ -540,35 +540,34 @@ export class Steam {
   }
 
   /**
-   * The update state of every installed app that has one: what its manifest
-   * said when the library was read, corrected by what Steam logged since.
+   * The update state of every installed app that has one (what its manifest said
+   * when the library was read, corrected by what Steam logged since), and the
+   * chunk counts of the depots Steam recently started downloading.
    */
-  async getUpdateStates(): Promise<Map<string, AppUpdateState>> {
+  async getUpdateStates(): Promise<{ states: Map<string, AppUpdateState>; depotChunks: Map<string, number> }> {
     const states = new Map<string, AppUpdateState>();
     for (const app of this.library.installedApps) {
       states.set(String(app.id), updateStateFromFlags(app.stateFlags));
     }
 
-    for (const [appId, state] of await readUpdateStates(this.getContentLogPath())) {
+    const logged = await readContentLog(this.getContentLogPath());
+    for (const [appId, state] of logged.states) {
       states.set(appId, state);
     }
 
-    return states;
+    return { states, depotChunks: logged.depotChunks };
   }
 
   /**
-   * How far the download of an app is (0 to 1), or `null` when Steam's manifest does not say.
+   * How far the download of an app is (0 to 1), or `null` when Steam keeps no
+   * download state for it. `depotChunks` is what Steam logged (see `getUpdateStates`).
    */
-  async getDownloadProgress(appId: string): Promise<number | null> {
+  async getDownloadProgress(appId: string, depotChunks: ReadonlyMap<string, number>): Promise<number | null> {
     if (!/^\d+$/.test(appId)) return null;
 
     for (const folder of this.library.libraryFolders) {
-      try {
-        const manifest = await fs.readFile(path.join(folder.path, `appmanifest_${appId}.acf`), "utf-8");
-        return parseDownloadProgress(manifest);
-      } catch {
-        // not in this library folder
-      }
+      const progress = await readDownloadProgress(path.join(folder.path, "downloading"), appId, depotChunks);
+      if (progress !== null) return progress;
     }
 
     return null;
