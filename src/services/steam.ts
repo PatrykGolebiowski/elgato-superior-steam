@@ -10,6 +10,8 @@ import { getWindowTitles, isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
+const STEAM_REGISTRY_KEY = "HKCU\\Software\\Valve\\Steam";
+
 class SteamUserRegistry {
   private static readonly debugPrefix = "[SteamUserRegistry]";
 
@@ -23,7 +25,7 @@ class SteamUserRegistry {
   static async create(): Promise<SteamUserRegistry> {
     streamDeck.logger.debug(`${SteamUserRegistry.debugPrefix} Creating instance...`);
 
-    const registry = await readRegistryKey("HKCU\\Software\\Valve\\Steam");
+    const registry = await readRegistryKey(STEAM_REGISTRY_KEY);
     const steamExe = registry?.SteamExe;
     const steamPath = registry?.SteamPath;
 
@@ -558,6 +560,15 @@ export class Steam {
 
   async isSteamRunning(): Promise<boolean> {
     return this.protocol.isSteamRunning();
+  }
+
+  /**
+   * ID of the app Steam is currently running, or `0` when none is.
+   */
+  async getRunningAppId(): Promise<number> {
+    const registry = await readRegistryKey(STEAM_REGISTRY_KEY);
+    const appId = registry?.RunningAppID;
+    return typeof appId === "number" ? appId : 0;
   }
 
   // Big Picture

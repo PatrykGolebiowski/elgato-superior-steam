@@ -9,6 +9,7 @@
       "Icon": "imgs/actions/steam/big_screen_off",
       "Tooltip": "Manage Steam's Big Picture mode.",
       "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
       "States": [
         {
           "Image": "imgs/actions/steam/big_screen_off",

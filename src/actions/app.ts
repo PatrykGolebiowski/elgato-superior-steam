@@ -1,10 +1,12 @@
 import streamDeck, {
   action,
+  KeyAction,
   KeyDownEvent,
   SingletonAction,
   DidReceiveSettingsEvent,
   SendToPluginEvent,
   WillAppearEvent,
+  WillDisappearEvent,
 } from "@elgato/streamdeck";
 import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
@@ -21,37 +23,123 @@ type Settings = {
   actionMode?: ActionMode;
 };
 
+const POLL_INTERVAL_MS = 3000;
+
 /**
- * Get a list of installed Steam apps.
+ * Launch an installed Steam app, or open one of its Steam pages.
+ *
+ * Icons are in colour. While Steam runs an app, only that app keeps its colour
+ * and the others are grayed out.
  */
 @action({ UUID: "com.humhunch.superior-steam.run-app" })
 export class App extends SingletonAction<Settings> {
-  private async buildIcon(steam: Steam, appId: string, steamRunning: boolean): Promise<string | null> {
+  private pollTimer: NodeJS.Timeout | null = null;
+  private polling = false;
+  private runningAppId = 0;
+
+  /** Last image sent to each key, so an unchanged icon is not sent (and redrawn) again. */
+  private shownImages = new Map<string, string>();
+
+  private async buildIcon(steam: Steam, appId: string, runningAppId: number): Promise<string | null> {
     const iconBase64 = await steam.getAppIconBase64(appId);
     if (!iconBase64) return null;
 
-    if (!steamRunning) {
+    if (runningAppId !== 0 && String(runningAppId) !== appId) {
       return compositeAppIcon(iconBase64, { grayscale: true });
     }
 
     return iconBase64;
   }
 
-  override async onWillAppear(ev: WillAppearEvent<Settings>): Promise<void> {
-    const payload = ev.payload.settings;
-    if (!payload.id || !ev.action.isKey()) return;
+  private async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
+    const image = await this.buildIcon(steam, appId, this.runningAppId);
+    if (!image || this.shownImages.get(action.id) === image) return;
 
-    // Restore the app icon when the action appears (with state-based effects)
+    this.shownImages.set(action.id, image);
+    await action.setImage(image);
+  }
+
+  private async showIcons(steam: Steam): Promise<void> {
+    await Promise.all(
+      [...this.actions].map(async (action) => {
+        if (!action.isKey()) return;
+
+        try {
+          const settings = await action.getSettings();
+          if (!settings.id) return;
+
+          await this.showIcon(action, steam, settings.id);
+        } catch (error) {
+          streamDeck.logger.error(`[App] Failed to refresh icon: ${error}`);
+        }
+      }),
+    );
+  }
+
+  /**
+   * Steam does not notify us when an app starts or stops, so poll the
+   * running app while at least one key is visible.
+   */
+  private startPolling(): void {
+    if (this.pollTimer) return;
+
+    this.pollTimer = setInterval(async () => {
+      if (this.polling) return;
+      this.polling = true;
+      try {
+        // Nothing to check while Steam is off; launch/terminate events handle that.
+        if (!getSteamRunning()) return;
+
+        const steam = await tryGetSteam();
+        if (!steam) return;
+
+        const runningAppId = await steam.getRunningAppId();
+        if (runningAppId === this.runningAppId) return;
+
+        this.runningAppId = runningAppId;
+        await this.showIcons(steam);
+      } catch (error) {
+        streamDeck.logger.error(`[App] Polling failed: ${error}`);
+      } finally {
+        this.polling = false;
+      }
+    }, POLL_INTERVAL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  override async onWillAppear(ev: WillAppearEvent<Settings>): Promise<void> {
+    if (!ev.action.isKey()) return;
+
+    this.startPolling();
+
+    // A key that (re)appears shows the manifest image, whatever was sent before.
+    this.shownImages.delete(ev.action.id);
+
+    const payload = ev.payload.settings;
+    if (!payload.id) return;
+
     try {
       const steam = await tryGetSteam();
       if (!steam) return;
 
-      const iconBase64 = await this.buildIcon(steam, payload.id, getSteamRunning());
-      if (iconBase64) {
-        await ev.action.setImage(iconBase64);
-      }
+      await this.showIcon(ev.action, steam, payload.id);
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to restore app icon: ${error}`);
+    }
+  }
+
+  override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
+    this.shownImages.delete(ev.action.id);
+
+    const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
+    if (remaining.length === 0) {
+      this.stopPolling();
     }
   }
 
@@ -69,40 +157,25 @@ export class App extends SingletonAction<Settings> {
         await ev.action.setSettings({ ...payload, name: steamApp.name });
       }
 
-      // Set the app icon (with state-based effects)
-      const iconBase64 = await this.buildIcon(steam, payload.id, getSteamRunning());
-      if (iconBase64) {
-        await ev.action.setImage(iconBase64);
-      }
+      await this.showIcon(ev.action, steam, payload.id);
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to apply settings: ${error}`);
     }
   }
 
   /**
-   * Refresh all visible App action icons to reflect the current Steam running state.
+   * Update all visible keys to reflect which app, if any, Steam is running.
    */
   async refresh(steamRunning: boolean): Promise<void> {
+    if ([...this.actions].length === 0) return;
+
     const steam = await tryGetSteam();
     if (!steam) return;
 
-    await Promise.all(
-      [...this.actions].map(async (action) => {
-        if (!action.isKey()) return;
+    // Nothing can be running while Steam is off; the registry may hold a stale ID.
+    this.runningAppId = steamRunning ? await steam.getRunningAppId() : 0;
 
-        try {
-          const settings = await action.getSettings();
-          if (!settings.id) return;
-
-          const iconBase64 = await this.buildIcon(steam, settings.id, steamRunning);
-          if (iconBase64) {
-            await action.setImage(iconBase64);
-          }
-        } catch (error) {
-          streamDeck.logger.error(`[App] Failed to refresh icon: ${error}`);
-        }
-      }),
-    );
+    await this.showIcons(steam);
   }
 
   override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {

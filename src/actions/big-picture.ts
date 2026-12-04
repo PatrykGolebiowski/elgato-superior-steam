@@ -20,6 +20,9 @@ export class BigPicture extends SingletonAction {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
 
+  /** What each key currently shows, so an unchanged key is not redrawn on every poll. */
+  private shown = new Map<string, "disabled" | "off" | "on">();
+
   private get keys(): KeyAction<JsonObject>[] {
     return [...this.actions].filter((action): action is KeyAction<JsonObject> => action.isKey());
   }
@@ -28,15 +31,23 @@ export class BigPicture extends SingletonAction {
    * Show the given state on a key: grayed out when Steam is off, otherwise on/off.
    */
   private async show(key: KeyAction<JsonObject>, steamRunning: boolean, bigPicture: boolean): Promise<void> {
-    if (!steamRunning) {
+    const next = !steamRunning ? "disabled" : bigPicture ? "on" : "off";
+    const previous = this.shown.get(key.id);
+    if (previous === next) return;
+
+    this.shown.set(key.id, next);
+
+    if (next === "disabled") {
       await key.setState(0);
       await key.setImage(DISABLED_IMAGE);
       return;
     }
 
     // `undefined` restores the images defined in the manifest
-    await key.setImage(undefined);
-    await key.setState(bigPicture ? 1 : 0);
+    if (previous === undefined || previous === "disabled") {
+      await key.setImage(undefined);
+    }
+    await key.setState(next === "on" ? 1 : 0);
   }
 
   /**
@@ -94,6 +105,9 @@ export class BigPicture extends SingletonAction {
 
     this.startPolling();
 
+    // A key that (re)appears shows its manifest state, whatever was sent before.
+    this.shown.delete(ev.action.id);
+
     try {
       await this.refresh(getSteamRunning());
     } catch (error) {
@@ -102,6 +116,8 @@ export class BigPicture extends SingletonAction {
   }
 
   override onWillDisappear(ev: WillDisappearEvent): void {
+    this.shown.delete(ev.action.id);
+
     const remaining = this.keys.filter((key) => key.id !== ev.action.id);
     if (remaining.length === 0) {
       this.stopPolling();
@@ -115,16 +131,17 @@ export class BigPicture extends SingletonAction {
       const steam = await getSteam();
       const isBigPicture = await steam.isBigPictureRunning();
 
+      // Every key of this action shows the same thing, so update them together.
+      let bigPicture = false;
       if (!isBigPicture) {
-        const success = await steam.launchBigPicture();
-        await ev.action.setState(success ? 1 : 0);
+        bigPicture = await steam.launchBigPicture();
       } else {
         await steam.exitBigPicture();
-        await ev.action.setState(0);
       }
+
+      await Promise.all(this.keys.map((key) => this.show(key, true, bigPicture)));
     } catch (error) {
       streamDeck.logger.error(`[BigPicture] Failed to toggle Big Picture: ${error}`);
-      await ev.action.setState(0);
       await ev.action.showAlert();
     }
   }
