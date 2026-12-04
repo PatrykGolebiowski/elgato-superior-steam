@@ -4,7 +4,8 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
-import { SteamLogWatcher } from "./services/steam-log";
+import { AppUpdateState, parseContentLogLine } from "./services/steam-content";
+import { LogFollower, SteamLogWatcher } from "./services/steam-log";
 import {
   getSteamRunning,
   resetSteam,
@@ -68,6 +69,30 @@ function watchSteamLog(file: string): void {
   logWatcher.start();
 }
 
+let contentLogFollower: LogFollower | null = null;
+
+/**
+ * Follow Steam's content log, so app keys show an update being needed, running,
+ * paused or finished as soon as Steam reports it.
+ */
+function watchContentLog(file: string): void {
+  contentLogFollower?.stop();
+
+  contentLogFollower = new LogFollower(file, (lines) => {
+    // An update logs many state changes at once; only the last one per app matters.
+    const changes = new Map<string, AppUpdateState>();
+    for (const line of lines) {
+      const change = parseContentLogLine(line);
+      if (change) changes.set(change.appId, change.state);
+    }
+
+    if (changes.size > 0) {
+      void appAction.updateStatesChanged(changes);
+    }
+  });
+  contentLogFollower.start();
+}
+
 streamDeck.system.onApplicationDidLaunch(async () => {
   if (getSteamRunning()) return;
 
@@ -112,6 +137,7 @@ streamDeck
 
     if (steam) {
       watchSteamLog(steam.getProcessLogPath());
+      watchContentLog(steam.getContentLogPath());
     }
 
     setSteamRunning(steamRunning);

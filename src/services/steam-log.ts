@@ -83,7 +83,7 @@ export async function readBigPictureState(file: string): Promise<boolean> {
 }
 
 /**
- * Follows Steam's process log and reports what it says as it is written.
+ * Follows a log file of Steam and hands over the lines written to it, as they are written.
  *
  * Steam offers no notification for "an app started" or "Big Picture opened",
  * but it logs both immediately. The file is followed by checking its size,
@@ -92,7 +92,7 @@ export async function readBigPictureState(file: string): Promise<boolean> {
  * (A directory watcher is not enough: Windows only reports writes to a file
  * that is held open once something looks at it.)
  */
-export class SteamLogWatcher {
+export class LogFollower {
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private offset: number | null = null;
@@ -100,7 +100,7 @@ export class SteamLogWatcher {
 
   constructor(
     private readonly file: string,
-    private readonly onEvent: (event: SteamLogEvent) => void,
+    private readonly onLines: (lines: string[]) => void,
     private readonly intervalMs = 250,
   ) {}
 
@@ -151,12 +151,62 @@ export class SteamLogWatcher {
       const lines = (this.partialLine + text).split(/\r?\n/);
       this.partialLine = lines.pop() ?? "";
 
-      this.report(lines);
+      if (lines.length > 0) this.onLines(lines);
     } catch {
       // The log is unreadable right now (Steam is rotating it, ...) - try again next time.
     } finally {
       this.busy = false;
     }
+  }
+
+  private async size(): Promise<number | null> {
+    try {
+      return (await fs.stat(this.file)).size;
+    } catch {
+      return null; // no log (yet)
+    }
+  }
+
+  private async read(from: number, to: number): Promise<string> {
+    const handle = await fs.open(this.file, "r");
+    try {
+      const buffer = Buffer.alloc(to - from);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
+      return buffer.toString("utf8", 0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+/**
+ * Follows Steam's process log and reports apps starting/stopping and Big Picture
+ * being toggled.
+ */
+export class SteamLogWatcher {
+  private readonly follower: LogFollower;
+
+  constructor(
+    file: string,
+    private readonly onEvent: (event: SteamLogEvent) => void,
+    intervalMs = 250,
+  ) {
+    this.follower = new LogFollower(file, (lines) => this.report(lines), intervalMs);
+  }
+
+  start(): void {
+    this.follower.start();
+  }
+
+  stop(): void {
+    this.follower.stop();
+  }
+
+  /**
+   * Read what was appended since the last call and report it. Exposed for tests.
+   */
+  poll(): Promise<void> {
+    return this.follower.poll();
   }
 
   private report(lines: string[]): void {
@@ -178,25 +228,6 @@ export class SteamLogWatcher {
 
     if (apps) {
       this.onEvent({ type: "apps", stoppedAppIds: [...stoppedAppIds] });
-    }
-  }
-
-  private async size(): Promise<number | null> {
-    try {
-      return (await fs.stat(this.file)).size;
-    } catch {
-      return null; // no log (yet)
-    }
-  }
-
-  private async read(from: number, to: number): Promise<string> {
-    const handle = await fs.open(this.file, "r");
-    try {
-      const buffer = Buffer.alloc(to - from);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
-      return buffer.toString("utf8", 0, bytesRead);
-    } finally {
-      await handle.close();
     }
   }
 }
