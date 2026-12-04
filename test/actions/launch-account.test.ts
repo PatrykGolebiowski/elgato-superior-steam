@@ -138,6 +138,23 @@ it("goes straight from one animated avatar to the next", async () => {
   action.onWillDisappear({ action: key } as never);
 }, 15000);
 
+it("soon shows a profile item changed on its own", async () => {
+  const key = addKey();
+  profile = "knight";
+  equipped = "knight";
+  await clientNotes("knight", "2026-12-04T10:00:00Z");
+
+  const action = new LaunchAccount();
+  await action.onWillAppear({ action: key, payload: { settings } } as never);
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("knight moving"), 5000);
+
+  equipped = "beach";
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("beach moving"), 5000);
+
+  keys.length = 0;
+  action.onWillDisappear({ action: key } as never);
+}, 15000);
+
 it("leaves no animation behind when its page is left and opened again", async () => {
   const key = addKey();
   profile = "knight";

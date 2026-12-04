@@ -38,6 +38,9 @@ type Animation = { timer: NodeJS.Timeout; busy: boolean; index: number };
 const CLIENT_CHECK_INTERVAL_MS = 500;
 // How often to ask Steam about each account's avatar and equipped profile items.
 const STEAM_CHECK_INTERVAL_MS = 30 * 1000;
+// A new avatar frame leaves no trace on this PC. To show it soon all the same, Steam is
+// asked this often about the account in use here, which is the one likely to change it.
+const ITEMS_CHECK_INTERVAL_MS = 3000;
 // Steam can take a moment to name the profile items that go with a new avatar:
 // after a change, ask again after each of these pauses.
 const SETTLE_PAUSES_MS = [1000, 2000, 3000, 4000];
@@ -77,6 +80,9 @@ export class LaunchAccount extends SingletonAction<Settings> {
   /** When Steam was last asked about each account. */
   private steamChecks = new Map<string, number>();
 
+  /** When Steam was last asked about each account's profile items. */
+  private itemChecks = new Map<string, number>();
+
   private steamPath = "";
   private syncTimer: NodeJS.Timeout | null = null;
 
@@ -110,9 +116,17 @@ export class LaunchAccount extends SingletonAction<Settings> {
     if (!changed && Date.now() - (this.steamChecks.get(steamId64) ?? 0) >= STEAM_CHECK_INTERVAL_MS) {
       this.steamChecks.set(steamId64, Date.now());
       changed = await this.avatars.checkProfile(steamId64);
-      if (!changed) await this.recheckItems(steamId64);
     }
-    if (!changed) return;
+
+    if (!changed) {
+      const inUse = getSteamRunning() && this.avatars.lastUsedAccount() === steamId64;
+      const interval = inUse ? ITEMS_CHECK_INTERVAL_MS : STEAM_CHECK_INTERVAL_MS;
+      if (Date.now() - (this.itemChecks.get(steamId64) ?? 0) >= interval) {
+        this.itemChecks.set(steamId64, Date.now());
+        await this.recheckItems(steamId64);
+      }
+      return;
+    }
 
     if (known) {
       await this.avatarChanged(steamId64);
@@ -179,6 +193,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const items = await this.getItems(steamId64, { recheck: true });
     const shown = this.shownItems.get(steamId64);
     if (shown && (items.frame !== shown.frame || items.animatedAvatar !== shown.animatedAvatar)) {
+      streamDeck.logger.info("[LaunchAccount] Profile items changed on Steam, updating keys");
       await this.refresh(getSteamRunning(), steamId64);
     }
   }

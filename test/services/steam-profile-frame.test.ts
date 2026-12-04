@@ -86,5 +86,9 @@ describe("getAvatarFrame", () => {
     );
 
     expect(await getAvatarFrame("1005", { recheck: true })).toBe(first);
+
+    // ... and leaves Steam alone for a while.
+    expect(await getAvatarFrame("1005", { recheck: true })).toBe(first);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
