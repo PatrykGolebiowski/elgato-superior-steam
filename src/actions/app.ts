@@ -26,6 +26,9 @@ type Settings = {
 // Changes arrive through Steam's log (see `checkRunningApp`); this only catches a missed one.
 const FALLBACK_POLL_INTERVAL_MS = 30000;
 
+// How long a launched app is shown as running before Steam has confirmed it.
+const LAUNCH_CONFIRM_TIMEOUT_MS = 30000;
+
 /**
  * Launch an installed Steam app, or open one of its Steam pages.
  *
@@ -38,22 +41,64 @@ export class App extends SingletonAction<Settings> {
   private polling = false;
   private runningAppId = 0;
 
+  // App launched from a key that Steam has not reported as running yet. Steam takes
+  // a few seconds to start a game, and the key should not wait for that.
+  private launchingAppId: string | null = null;
+  private launchingTimer: NodeJS.Timeout | null = null;
+
   /** Last image sent to each key, so an unchanged icon is not sent (and redrawn) again. */
   private shownImages = new Map<string, string>();
 
-  private async buildIcon(steam: Steam, appId: string, runningAppId: number): Promise<string | null> {
+  /**
+   * The app to keep in colour: the one Steam runs, else the one being launched.
+   */
+  private get activeAppId(): string | null {
+    if (this.runningAppId !== 0) return String(this.runningAppId);
+    return this.launchingAppId;
+  }
+
+  private async buildIcon(steam: Steam, appId: string): Promise<string | null> {
     const iconBase64 = await steam.getAppIconBase64(appId);
     if (!iconBase64) return null;
 
-    if (runningAppId !== 0 && String(runningAppId) !== appId) {
+    const activeAppId = this.activeAppId;
+    if (activeAppId !== null && activeAppId !== appId) {
       return compositeAppIcon(iconBase64, { grayscale: true });
     }
 
     return iconBase64;
   }
 
+  private clearLaunching(): void {
+    if (this.launchingTimer) {
+      clearTimeout(this.launchingTimer);
+      this.launchingTimer = null;
+    }
+    this.launchingAppId = null;
+  }
+
+  /**
+   * Show an app as running right after its key was pressed. Steam confirms it a
+   * few seconds later; if it never does (launch cancelled, ...), the keys go back.
+   */
+  private async markLaunching(steam: Steam, appId: string): Promise<void> {
+    // Steam is already running an app; it decides what happens, not the key.
+    if (this.runningAppId !== 0) return;
+
+    this.clearLaunching();
+    this.launchingAppId = appId;
+    this.launchingTimer = setTimeout(() => {
+      this.clearLaunching();
+      this.showIcons(steam).catch((error) => {
+        streamDeck.logger.error(`[App] Failed to refresh icons: ${error}`);
+      });
+    }, LAUNCH_CONFIRM_TIMEOUT_MS);
+
+    await this.showIcons(steam);
+  }
+
   private async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
-    const image = await this.buildIcon(steam, appId, this.runningAppId);
+    const image = await this.buildIcon(steam, appId);
     if (!image || this.shownImages.get(action.id) === image) return;
 
     this.shownImages.set(action.id, image);
@@ -93,6 +138,9 @@ export class App extends SingletonAction<Settings> {
       if (runningAppId === this.runningAppId) return;
 
       this.runningAppId = runningAppId;
+      if (runningAppId !== 0) {
+        this.clearLaunching(); // Steam has the final word from here on
+      }
       await this.showIcons(steam);
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to check the running app: ${error}`);
@@ -181,6 +229,9 @@ export class App extends SingletonAction<Settings> {
 
     // Nothing can be running while Steam is off; the registry may hold a stale ID.
     this.runningAppId = steamRunning ? await steam.getRunningAppId() : 0;
+    if (this.runningAppId !== 0 || !steamRunning) {
+      this.clearLaunching();
+    }
 
     await this.showIcons(steam);
   }
@@ -222,7 +273,15 @@ export class App extends SingletonAction<Settings> {
 
       switch (actionMode) {
         case "launch":
-          await steam.launchApp(settings.id, settings.params);
+          // Mark first: the key should react before Steam does.
+          await this.markLaunching(steam, settings.id);
+          try {
+            await steam.launchApp(settings.id, settings.params);
+          } catch (error) {
+            this.clearLaunching();
+            await this.showIcons(steam);
+            throw error;
+          }
           break;
         case "news":
           await steam.openAppNews(settings.id);
