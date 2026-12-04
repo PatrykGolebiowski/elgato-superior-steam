@@ -2,7 +2,16 @@
  * What the Infobar of a Stream Deck Neo tells about Steam.
  */
 export type InfobarState =
-  | { type: "playing"; appId: string; name: string; icon: string | null; since: Date }
+  | {
+      type: "playing";
+      appId: string;
+      accountId: number;
+      name: string;
+      icon: string | null;
+      since: Date;
+      /** What the game says the player is doing. */
+      status: string | null;
+    }
   | { type: "downloading"; appId: string; name: string; icon: string | null; progress: number | null }
   | { type: "idle"; lastPlayed: string | null };
 
@@ -25,7 +34,7 @@ export function formatClock(now: Date, locale?: string): string {
 
 export function formatDuration(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60000));
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 export function infobarView(state: InfobarState, now: Date): InfobarView {
@@ -38,6 +47,7 @@ export function infobarView(state: InfobarState, now: Date): InfobarView {
         feedback: {
           icon: state.icon ?? FALLBACK_ICON,
           name: state.name,
+          status: state.status ?? "",
           session: formatDuration(now.getTime() - state.since.getTime()),
           clock,
         },

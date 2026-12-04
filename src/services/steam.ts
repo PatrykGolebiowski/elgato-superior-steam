@@ -617,6 +617,15 @@ export class Steam {
     return typeof appId === "number" ? appId : 0;
   }
 
+  /**
+   * ID of the account signed in to the running client, or `0` when none is.
+   */
+  async getActiveAccountId(): Promise<number> {
+    const registry = await readRegistryKey(`${STEAM_REGISTRY_KEY}\\ActiveProcess`);
+    const accountId = registry?.ActiveUser;
+    return typeof accountId === "number" ? accountId : 0;
+  }
+
   // Big Picture
   async isBigPictureRunning(): Promise<boolean> {
     // Steam exposes no registry value for Big Picture, and asking Windows for window

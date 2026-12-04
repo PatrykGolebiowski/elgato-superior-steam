@@ -7,7 +7,7 @@ A Stream Deck plugin for controlling the Steam client on Windows.
 - **Big Picture** – toggle Big Picture mode; the key reflects the current state.
 - **App** – pick an installed app and launch it (with optional launch parameters), or open its news, properties, store page, community hub, or validate its files. An app can be launched as a specific account remembered on this PC; Steam is restarted as that account if someone else is signed in. The key shows the app's icon.
 - **Launch account** – start Steam signed in as one of the accounts remembered on this PC. The key shows the account's avatar, optionally with the avatar frame equipped on Steam, and animated: the frame, and the avatar itself when the account has an animated avatar. An avatar or frame changed on Steam shows up on the key by itself.
-- **Now playing** – for the Infobar of a Stream Deck Neo: the game being played, with the session time and a clock; otherwise the download in progress; otherwise a clock and the game played last.
+- **Now playing** – for the Infobar of a Stream Deck Neo: the game being played, with its status as friends see it, the session time and a clock; otherwise the download in progress; otherwise a clock and the game played last.
 
 App icons are in colour; while Steam runs an app, only that app's key keeps its colour. An app that needs an update shows a download badge. While Steam downloads it, the key turns gray and fills up with the icon's colours like water, with the percentage on top; a paused download keeps its level and shows a pause sign. Big Picture and account keys are grayed out while Steam is not running.
 
@@ -42,4 +42,5 @@ Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest
 
 - App icons are resolved through `api.steamcmd.net` the first time an app is used and remembered afterwards; offline, the small icon from Steam's local cache is used.
 - Account avatars follow what Steam's client notes on this PC when an avatar changes, and the account's public Steam profile for changes made elsewhere; the equipped avatar frame and animated avatar come from Steam's web API. While an account key is visible, Steam is asked about them every 30 seconds, and every 3 seconds about the equipped items of the account in use on this PC.
+- While a game runs and Now playing is visible, the account's public Steam mini profile is read every 10 seconds for the game's status. An account that hides its game details shows none.
 - This project is not affiliated with or endorsed by Valve.

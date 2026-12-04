@@ -28,6 +28,7 @@ vi.mock("../../src/services/steam-singleton", () => {
     getAppById: (id: string) => (names[id] ? { name: names[id] } : undefined),
     getAppIconBase64: async () => null,
     getProcessLogPath: () => "missing.txt",
+    getActiveAccountId: async () => 7,
     getInstalledApps: () => [],
   };
   return {
@@ -42,6 +43,8 @@ import { NowPlaying } from "../../src/actions/now-playing";
 let layout: string;
 let shown: Record<string, unknown>;
 let sent: number;
+let status: string | undefined;
+let fetchMock: ReturnType<typeof vi.fn>;
 let nowPlaying: NowPlaying;
 
 const infobar = {
@@ -60,6 +63,9 @@ const infobar = {
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date(2026, 11, 5, 21, 47, 0) });
   Object.assign(steam, { running: true, appId: 0, updates: new Map(), progress: null });
+  fetchMock = vi.fn(async () => Response.json({ in_game: { logo: "/apps/1/x.jpg", rich_presence: status } }));
+  vi.stubGlobal("fetch", fetchMock);
+  status = undefined;
   infobars.splice(0, infobars.length, infobar);
   sent = 0;
 
@@ -71,6 +77,7 @@ afterEach(() => {
   nowPlaying.onWillDisappear({ action: infobar } as unknown as WillDisappearEvent);
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 it("shows the game and counts the session, then the game as played last", async () => {
@@ -82,12 +89,39 @@ it("shows the game and counts the session, then the game as played last", async 
   expect(shown).toMatchObject({ name: "First Game", session: "0 min" });
 
   await vi.advanceTimersByTimeAsync(84 * 60000);
-  expect(shown).toMatchObject({ session: "1 h 24 min" });
+  expect(shown).toMatchObject({ session: "1h 24m" });
 
   steam.appId = 0;
   await nowPlaying.update();
   expect(layout).toBe("layouts/last-played.json");
   expect(shown).toMatchObject({ name: "First Game" });
+});
+
+it("follows what the player does in the game", async () => {
+  status = "Main Menu";
+  steam.appId = 1;
+  await nowPlaying.update();
+  expect(shown).toMatchObject({ status: "" });
+
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(shown).toMatchObject({ status: "Main Menu" });
+
+  // Kept when Steam reports something else, and while it cannot be read.
+  await nowPlaying.update();
+  fetchMock.mockRejectedValueOnce(new Error("offline"));
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(shown).toMatchObject({ status: "Main Menu" });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+
+  status = undefined;
+  await vi.advanceTimersByTimeAsync(11000);
+  expect(shown).toMatchObject({ status: "" });
+
+  steam.appId = 0;
+  await nowPlaying.update();
+  fetchMock.mockClear();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it("follows a download and keeps its progress while Steam installs it", async () => {

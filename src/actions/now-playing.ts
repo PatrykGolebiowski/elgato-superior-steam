@@ -1,5 +1,6 @@
 import streamDeck, { action, SingletonAction, WillAppearEvent, WillDisappearEvent } from "@elgato/streamdeck";
 
+import { fetchGameStatus } from "../services/game-status";
 import { InfobarState, InfobarView, infobarView } from "../services/infobar";
 import type { Steam } from "../services/steam";
 import { readLastPlayed, readSessionStart } from "../services/steam-play";
@@ -7,10 +8,12 @@ import { getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-sin
 
 // How often the clock, the session time and the download progress are looked at.
 const TICK_INTERVAL_MS = 1000;
+// How often Steam is asked what the player is doing in the game.
+const STATUS_INTERVAL_MS = 10000;
 
 /**
  * Shows on the Infobar of a Stream Deck Neo what Steam is doing: the game being
- * played and for how long, else the download in progress, else a clock and the
+ * played, what the player does in it and for how long, else the download in progress, else a clock and the
  * game played last. The Infobar takes no input.
  */
 @action({ UUID: "com.humhunch.superior-steam.now-playing" })
@@ -21,6 +24,7 @@ export class NowPlaying extends SingletonAction {
 
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
+  private statusChecked = 0;
   private updates: Promise<void> = Promise.resolve();
 
   /** What each Infobar shows (action ID -> view), so only changes are sent. */
@@ -53,14 +57,14 @@ export class NowPlaying extends SingletonAction {
     const runningAppId = String(await steam.getRunningAppId());
     if (runningAppId !== "0") {
       this.lastPlayedId = runningAppId;
-      const before = this.state.type === "playing" && this.state.appId === runningAppId ? this.state.since : null;
-      return {
-        type: "playing",
-        appId: runningAppId,
-        name: (await this.appName(steam, runningAppId)) ?? "Now playing",
-        icon: await steam.getAppIconBase64(runningAppId),
-        since: (await readSessionStart(steam.getProcessLogPath(), runningAppId)) ?? before ?? new Date(),
-      };
+      const name = (await this.appName(steam, runningAppId)) ?? "Now playing";
+      const icon = await steam.getAppIconBase64(runningAppId);
+      const accountId = await steam.getActiveAccountId();
+      const start = await readSessionStart(steam.getProcessLogPath(), runningAppId);
+
+      const before = this.state.type === "playing" && this.state.appId === runningAppId ? this.state : null;
+      const since = start ?? before?.since ?? new Date();
+      return { type: "playing", appId: runningAppId, accountId, name, icon, since, status: before?.status ?? null };
     }
 
     const { states, depotChunks } = await steam.getUpdateStates();
@@ -101,7 +105,27 @@ export class NowPlaying extends SingletonAction {
     return (await reloadSteam())?.getAppById(appId)?.name ?? null;
   }
 
+  /**
+   * Ask Steam what the player is doing in the game, unless it was asked just now.
+   */
+  private async checkStatus(): Promise<void> {
+    const { state } = this;
+    if (state.type !== "playing" || state.accountId === 0) return;
+    if (Date.now() - this.statusChecked < STATUS_INTERVAL_MS) return;
+    this.statusChecked = Date.now();
+
+    try {
+      const status = await fetchGameStatus(state.accountId, state.appId);
+      // The state may have been read again meanwhile.
+      if (this.state.type === "playing" && this.state.appId === state.appId) this.state.status = status;
+    } catch (error) {
+      streamDeck.logger.warn(`[NowPlaying] Failed to read the game status: ${error}`);
+    }
+  }
+
   private async tick(): Promise<void> {
+    void this.checkStatus(); // the clock does not wait for it; the next tick shows the answer
+
     const state = this.state;
     if (state.type === "downloading") {
       const steam = await tryGetSteam();
