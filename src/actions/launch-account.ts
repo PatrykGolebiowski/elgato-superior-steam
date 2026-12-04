@@ -11,8 +11,8 @@ import streamDeck, {
 import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
-import { compositeAppIcon, compositeFramedAvatar } from "../services/image-compositor";
-import { AvatarFrame, getAvatarFrame } from "../services/steam-profile";
+import { compositeAppIcon } from "../services/image-compositor";
+import { FramedAvatar, getAvatarFrame, renderFramedAvatar } from "../services/steam-profile";
 
 /** How the avatar frame the account has equipped on Steam is shown on the key. */
 type AvatarFrameMode = "none" | "static" | "animated";
@@ -38,8 +38,8 @@ export class LaunchAccount extends SingletonAction<Settings> {
   /** Counts renders per key, so a slow one (frame download) does not overwrite a newer one. */
   private renders = new Map<string, number>();
 
-  /** Avatar + frame composites per account, so they are built once and shared between keys. */
-  private framedAvatars = new Map<string, { avatar: string; images: string[] }>();
+  /** Avatars drawn with their frame, per account and kind, so they are drawn once and shared between keys. */
+  private framedAvatars = new Map<string, { avatar: string; rendered: Promise<FramedAvatar> }>();
 
   private stopAnimation(actionId: string): void {
     const animation = this.animations.get(actionId);
@@ -50,17 +50,22 @@ export class LaunchAccount extends SingletonAction<Settings> {
   }
 
   /**
-   * The avatar with every (kept) frame of its avatar frame drawn around it.
+   * The avatar with its avatar frame drawn around it: one image, or the whole animation.
    */
-  private getFramedAvatars(user: SteamUser, frame: AvatarFrame): string[] {
-    const cached = this.framedAvatars.get(user.steamId64);
-    if (cached && cached.avatar === user.avatarBase64 && cached.images.length === frame.frames.length) {
-      return cached.images;
+  private getFramedAvatar(user: SteamUser, framePng: ArrayBuffer, animated: boolean): Promise<FramedAvatar> {
+    const cacheKey = `${user.steamId64}:${animated ? "animated" : "static"}`;
+    const cached = this.framedAvatars.get(cacheKey);
+    if (cached && cached.avatar === user.avatarBase64) {
+      return cached.rendered;
     }
 
-    const images = frame.frames.map((frameImage) => compositeFramedAvatar(user.avatarBase64, frameImage));
-    this.framedAvatars.set(user.steamId64, { avatar: user.avatarBase64, images });
-    return images;
+    const avatarPng = Buffer.from(user.avatarBase64.slice(user.avatarBase64.indexOf(",") + 1), "base64");
+    const rendered = renderFramedAvatar(avatarPng, framePng, { animated });
+    this.framedAvatars.set(cacheKey, { avatar: user.avatarBase64, rendered });
+
+    // Do not keep a failure: the next render tries again.
+    rendered.catch(() => this.framedAvatars.delete(cacheKey));
+    return rendered;
   }
 
   /**
@@ -90,21 +95,21 @@ export class LaunchAccount extends SingletonAction<Settings> {
       return;
     }
 
-    // The frame may have to be downloaded first; show the avatar meanwhile.
+    // The frame may have to be downloaded and drawn first; show the avatar meanwhile.
     await key.setImage(plainAvatar);
-    const frame = await getAvatarFrame(user.steamId64);
-    if (!frame || frame.frames.length === 0 || this.renders.get(key.id) !== render) return;
+    const framePng = await getAvatarFrame(user.steamId64);
+    if (!framePng || this.renders.get(key.id) !== render) return;
+
+    // Show the first image at once; drawing a whole animation takes a moment.
+    const still = await this.getFramedAvatar(user, framePng, false);
+    if (this.renders.get(key.id) !== render || still.images.length === 0) return;
+    await key.setImage(steamRunning ? still.images[0] : compositeAppIcon(still.images[0], { grayscale: true }));
 
     // Grayed out (Steam is off) keys stand still.
-    if (!steamRunning) {
-      await key.setImage(compositeFramedAvatar(user.avatarBase64, frame.frames[0], { grayscale: true }));
-      return;
-    }
+    if (mode !== "animated" || !steamRunning) return;
 
-    const images = this.getFramedAvatars(user, frame);
-    await key.setImage(images[0]);
-
-    if (mode !== "animated" || images.length < 2 || frame.frameDelayMs <= 0) return;
+    const { images, frameDelayMs } = await this.getFramedAvatar(user, framePng, true);
+    if (this.renders.get(key.id) !== render || images.length < 2 || frameDelayMs <= 0) return;
 
     const animation: Animation = {
       busy: false,
@@ -121,7 +126,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
           .finally(() => {
             animation.busy = false;
           });
-      }, frame.frameDelayMs),
+      }, frameDelayMs),
     };
     this.animations.set(key.id, animation);
   }

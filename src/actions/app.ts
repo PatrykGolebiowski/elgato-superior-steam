@@ -263,7 +263,7 @@ export class App extends SingletonAction<Settings> {
       // Always answer, otherwise the property inspector stays on "Loading..."
       const steam = await tryGetSteam();
       const items: DataSourceResult = [
-        { value: CURRENT_ACCOUNT, label: "Current account" },
+        { value: CURRENT_ACCOUNT, label: "Active account" },
         ...(steam?.getLoggedInUsers() ?? []).map((user) => ({
           value: user.accountName,
           label: user.personaName || user.accountName,
