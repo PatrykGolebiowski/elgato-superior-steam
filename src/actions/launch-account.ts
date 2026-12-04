@@ -12,7 +12,7 @@ import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
-import { FramedAvatar, getAvatarFrame, renderFramedAvatar } from "../services/steam-profile";
+import { FramedAvatar, getAvatarFrame, getProfileAvatar, renderFramedAvatar } from "../services/steam-profile";
 
 /** How the avatar frame the account has equipped on Steam is shown on the key. */
 type AvatarFrameMode = "none" | "static" | "animated";
@@ -29,6 +29,9 @@ type Animation = { timer: NodeJS.Timeout; busy: boolean; index: number };
 
 // How often Steam's cached avatars are checked for a change (a look at a few files).
 const AVATAR_CHECK_INTERVAL_MS = 5000;
+// Every this many avatar checks, the avatars on the accounts' Steam profiles are
+// checked too (asks Steam): its client does not always renew its cached copy.
+const PROFILE_CHECK_EVERY = 12;
 // Every this many avatar checks, the equipped avatar frames are checked too (asks Steam).
 const FRAME_CHECK_EVERY = 120;
 
@@ -49,6 +52,12 @@ export class LaunchAccount extends SingletonAction<Settings> {
   /** The avatar frame last used for each account's keys (`null` = none), to notice a change. */
   private shownFrames = new Map<string, ArrayBuffer | null>();
 
+  /** The avatar on each account's Steam profile, once known; newer than Steam's cached copy. */
+  private profileAvatars = new Map<string, string>();
+
+  /** Account shown on each visible key (action ID -> SteamID). */
+  private keyAccounts = new Map<string, string>();
+
   private syncTimer: NodeJS.Timeout | null = null;
   private syncing = false;
   private syncChecks = 0;
@@ -59,6 +68,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
    */
   private startSync(): void {
     if (this.syncTimer) return;
+    this.syncChecks = 0;
 
     this.syncTimer = setInterval(async () => {
       if (this.syncing) return;
@@ -86,8 +96,23 @@ export class LaunchAccount extends SingletonAction<Settings> {
 
     // Steam rewrites its cached avatar when an account changes it. Whoever just
     // changed their avatar may have changed the frame as well: ask about that too.
-    const avatarsChanged = await steam.refreshUserAvatars();
-    const checkFrames = avatarsChanged || ++this.syncChecks % FRAME_CHECK_EVERY === 0;
+    const cacheChanged = await steam.refreshUserAvatars();
+    const check = this.syncChecks++;
+
+    // The profile is asked on the first check, then every now and then, and at
+    // once when the cached copy changed (which says the avatar just changed).
+    let avatarsChanged = cacheChanged;
+    if (cacheChanged || check % PROFILE_CHECK_EVERY === 0) {
+      for (const steamId64 of new Set(this.keyAccounts.values())) {
+        const avatar = await getProfileAvatar(steamId64, { recheck: true });
+        if (avatar && avatar !== this.profileAvatars.get(steamId64)) {
+          this.profileAvatars.set(steamId64, avatar);
+          avatarsChanged = true;
+        }
+      }
+    }
+
+    const checkFrames = avatarsChanged || (check + 1) % FRAME_CHECK_EVERY === 0;
 
     let framesChanged = false;
     if (checkFrames) {
@@ -141,8 +166,12 @@ export class LaunchAccount extends SingletonAction<Settings> {
     if (!settings.accountName) return;
 
     const steam = await tryGetSteam();
-    const user = steam?.getLoggedInUsers().find((user) => user.accountName === settings.accountName);
-    if (!user) return;
+    const account = steam?.getLoggedInUsers().find((user) => user.accountName === settings.accountName);
+    if (!account) return;
+    this.keyAccounts.set(key.id, account.steamId64);
+
+    // The avatar on the account's profile when known, else the copy Steam cached.
+    const user = { ...account, avatarBase64: this.profileAvatars.get(account.steamId64) ?? account.avatarBase64 };
 
     // No cached avatar: `undefined` restores the image defined in the manifest.
     if (!user.avatarBase64) {
@@ -210,6 +239,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
     this.stopAnimation(ev.action.id);
     this.renders.delete(ev.action.id);
+    this.keyAccounts.delete(ev.action.id);
 
     const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
     if (remaining.length === 0) {

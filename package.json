@@ -39,6 +39,7 @@
     "@elgato/utils": "^0.7.1",
     "@node-steam/vdf": "^2.2.0",
     "decode-ico": "^0.4.1",
+    "jpeg-js": "^0.4.4",
     "open": "^10.2.0",
     "upng-js": "^2.1.0"
   }

@@ -1,4 +1,5 @@
 import streamDeck from "@elgato/streamdeck";
+import jpeg from "jpeg-js";
 import UPNG from "upng-js";
 
 /**
@@ -263,5 +264,92 @@ export function getAvatarFrame(steamId64: string, options: { recheck?: boolean }
     });
 
   pending.set(steamId64, request);
+  return request;
+}
+
+const PROFILE_URL = "https://steamcommunity.com/profiles/";
+
+type AvatarEntry = { image: string | null; url: string | null; fetchedAt: number };
+
+const avatarCache = new Map<string, AvatarEntry>();
+const pendingAvatars = new Map<string, Promise<string | null>>();
+
+/**
+ * The address of the avatar in a Steam profile's XML, or `null` when it has none
+ * of the expected shape. The first `avatarFull` is the profile's own; the ones
+ * after it belong to its groups.
+ */
+export function parseProfileAvatarUrl(profileXml: string): string | null {
+  const url = /<avatarFull>\s*(?:<!\[CDATA\[)?\s*([^\]<\s]+)/.exec(profileXml)?.[1];
+  // The address comes from the network; only accept Steam's avatar host.
+  return url && /^https:\/\/avatars\.[a-z0-9-]+\.steamstatic\.com\/[0-9a-f]{40}_full\.jpg$/i.test(url) ? url : null;
+}
+
+/**
+ * Turn the JPEG Steam serves for an avatar into the PNG data URI the keys work with.
+ */
+export function avatarJpegToPng(jpegBytes: Uint8Array): string {
+  const { width, height, data } = jpeg.decode(jpegBytes, { useTArray: true, formatAsRGBA: true });
+  return toPngDataUri(data, width, height);
+}
+
+async function fetchProfileAvatar(steamId64: string, previous: AvatarEntry | undefined): Promise<AvatarEntry> {
+  const profileResponse = await fetch(`${PROFILE_URL}${encodeURIComponent(steamId64)}?xml=1`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!profileResponse.ok) {
+    throw new Error(`Steam profile answered ${profileResponse.status}`);
+  }
+
+  const url = parseProfileAvatarUrl(await profileResponse.text());
+  if (!url) {
+    throw new Error("No avatar in the Steam profile");
+  }
+  if (previous?.image && previous.url === url) {
+    return { ...previous, fetchedAt: Date.now() }; // still the same avatar
+  }
+
+  const imageResponse = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!imageResponse.ok) {
+    throw new Error(`Avatar download answered ${imageResponse.status}`);
+  }
+
+  const image = avatarJpegToPng(new Uint8Array(await imageResponse.arrayBuffer()));
+  return { image, url, fetchedAt: Date.now() };
+}
+
+/**
+ * The avatar an account shows on its Steam profile right now, as a PNG data URI,
+ * or `null` when it cannot be fetched (offline, ...).
+ *
+ * Steam's client keeps a copy of the avatar on disk, but does not always renew
+ * it when the avatar changes; the profile is what is current. Results are kept
+ * in memory; Steam is asked again after a while, or at once with `recheck`. As
+ * long as the avatar is the same, the very same string is returned.
+ */
+export function getProfileAvatar(steamId64: string, options: { recheck?: boolean } = {}): Promise<string | null> {
+  if (!/^\d+$/.test(steamId64)) return Promise.resolve(null);
+
+  const cached = avatarCache.get(steamId64);
+  if (cached && !options.recheck && Date.now() - cached.fetchedAt < RECHECK_AFTER_MS) {
+    return Promise.resolve(cached.image);
+  }
+
+  const running = pendingAvatars.get(steamId64);
+  if (running) return running;
+
+  const request = fetchProfileAvatar(steamId64, cached)
+    .catch((error): AvatarEntry => {
+      streamDeck.logger.warn(`[SteamProfile] Failed to get the profile avatar: ${error}`);
+      // Offline, ...: keep the avatar we have.
+      return { image: cached?.image ?? null, url: cached?.url ?? null, fetchedAt: Date.now() };
+    })
+    .then((entry) => {
+      avatarCache.set(steamId64, entry);
+      pendingAvatars.delete(steamId64);
+      return entry.image;
+    });
+
+  pendingAvatars.set(steamId64, request);
   return request;
 }
