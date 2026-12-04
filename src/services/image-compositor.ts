@@ -1,4 +1,7 @@
+import UPNG from "upng-js";
+
 import type { AppUpdateState } from "./steam-content";
+import { resizeRgba } from "./steam-profile";
 
 export interface CompositeOptions {
   grayscale?: boolean;
@@ -35,29 +38,105 @@ function badge(symbol: string): string {
 
 const WAVE_HEIGHT = 4;
 const WAVE_LENGTH = 72;
-const WAVE_STEP = 6;
+
+// How much of its brightness the part of the icon above the water keeps.
+const DIMMED_BRIGHTNESS = 0.55;
+// The water's surface is drawn as a light line of this thickness and strength.
+const SURFACE_LINE_WIDTH = 2.5;
+const SURFACE_LINE_OPACITY = 0.8;
 
 /**
- * The water's surface as path commands from the left to the right edge.
- * `level` is its mean height (y), `phase` where the wave is in its cycle (0 to 1).
+ * The height (y) of the water's surface at `x`. `level` is its mean height,
+ * `phase` where the wave is in its cycle (0 to 1).
  */
-function waterSurface(level: number, phase: number): string {
-  const points: string[] = [];
-  for (let x = 0; x <= ICON_SIZE; x += WAVE_STEP) {
-    const y = level + WAVE_HEIGHT * Math.sin(2 * Math.PI * (x / WAVE_LENGTH - phase));
-    points.push(`${x} ${y.toFixed(1)}`);
+function surfaceAt(x: number, level: number, phase: number): number {
+  return level + WAVE_HEIGHT * Math.sin(2 * Math.PI * (x / WAVE_LENGTH - phase));
+}
+
+type IconPixels = { colour: Uint8Array; dimmed: Uint8Array };
+
+// Decoded, key-sized icons of the apps being downloaded (very few at a time).
+const iconPixels = new Map<string, IconPixels | null>();
+const MAX_DECODED_ICONS = 8;
+
+/**
+ * The key-sized pixels of a PNG icon, in colour and as the gray, dimmed version
+ * shown above the water. `null` for an icon that is not a PNG.
+ */
+function decodeIcon(iconBase64: string): IconPixels | null {
+  const cached = iconPixels.get(iconBase64);
+  if (cached !== undefined) return cached;
+
+  let pixels: IconPixels | null = null;
+  const prefix = "data:image/png;base64,";
+  if (iconBase64.startsWith(prefix)) {
+    try {
+      const png = Buffer.from(iconBase64.slice(prefix.length), "base64");
+      const image = UPNG.decode(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer);
+      const rgba = new Uint8Array(UPNG.toRGBA8(image)[0]);
+      const colour = resizeRgba(rgba, image.width, image.height, ICON_SIZE, ICON_SIZE);
+
+      const dimmed = new Uint8Array(colour.length);
+      for (let i = 0; i < colour.length; i += 4) {
+        const luminance = 0.299 * colour[i] + 0.587 * colour[i + 1] + 0.114 * colour[i + 2];
+        const value = Math.round(luminance * DIMMED_BRIGHTNESS);
+        dimmed[i] = dimmed[i + 1] = dimmed[i + 2] = value;
+        dimmed[i + 3] = colour[i + 3];
+      }
+
+      pixels = { colour, dimmed };
+    } catch {
+      pixels = null; // not an image UPNG can read
+    }
   }
-  return `M${points.join("L")}`;
+
+  if (iconPixels.size >= MAX_DECODED_ICONS) iconPixels.clear();
+  iconPixels.set(iconBase64, pixels);
+  return pixels;
 }
 
 /**
- * Text that stays readable on any icon: white with a dark outline.
+ * Draw the icon filling up: gray and dimmed above the water's surface, in
+ * colour below it, with the surface as a light line. Returns RGBA pixels.
+ *
+ * This is drawn pixel by pixel rather than left to the SVG: Stream Deck does
+ * not clip an image to a shape, so it would show the icon in colour all over.
  */
-function outlinedText(text: string, y: number, size: number): string {
-  const attributes = `x="${ICON_SIZE / 2}" y="${y}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="${size}" font-weight="bold"`;
+export function renderWaterFill(icon: IconPixels, level: number, phase: number): Uint8Array {
+  const { colour, dimmed } = icon;
+  const result = new Uint8Array(colour.length);
+
+  for (let x = 0; x < ICON_SIZE; x++) {
+    const surface = surfaceAt(x, level, phase);
+
+    for (let y = 0; y < ICON_SIZE; y++) {
+      const i = (y * ICON_SIZE + x) * 4;
+      // 0 above the surface, 1 below it, in between on the pixel it crosses
+      const under = Math.min(1, Math.max(0, y + 0.5 - surface));
+      // 1 on the surface line, fading out at its edges
+      const line =
+        Math.min(1, Math.max(0, SURFACE_LINE_WIDTH / 2 + 0.5 - Math.abs(y + 0.5 - surface))) * SURFACE_LINE_OPACITY;
+
+      for (let c = 0; c < 3; c++) {
+        const filled = dimmed[i + c] * (1 - under) + colour[i + c] * under;
+        result[i + c] = Math.round(filled * (1 - line) + 255 * line);
+      }
+      result[i + 3] = Math.max(colour[i + 3], Math.round(255 * line));
+    }
+  }
+
+  return result;
+}
+
+/**
+ * The download progress as text, on a dark plate so it reads on any icon.
+ */
+function percentLabel(percent: number): string {
+  const text = `${percent}%`;
+  const width = 30 + text.length * 22;
   return `
-  <text ${attributes} fill="none" stroke="#000" stroke-opacity="0.75" stroke-width="7" stroke-linejoin="round">${text}</text>
-  <text ${attributes} fill="#fff">${text}</text>`;
+  <rect x="${(ICON_SIZE - width) / 2}" y="48" width="${width}" height="48" rx="12" fill="#000" fill-opacity="0.6"/>
+  <text x="${ICON_SIZE / 2}" y="85" text-anchor="middle" font-family="Arial" font-size="38" font-weight="700" fill="#fff">${text}</text>`;
 }
 
 /**
@@ -71,21 +150,20 @@ function downloadIcon(iconBase64: string, options: CompositeOptions): string {
 
   // Even at 0% a sliver of water shows, so the key reads as "filling up".
   const level = share >= 1 ? -2 * WAVE_HEIGHT : Math.min(ICON_SIZE * (1 - share), ICON_SIZE - WAVE_HEIGHT - 3);
-  const surface = waterSurface(level, updateState === "updating" ? wavePhase : 0);
+  const phase = updateState === "updating" ? wavePhase : 0;
 
-  const percent = known ? outlinedText(`${Math.floor(share * 100)}%`, 86, 40) : "";
-  const paused = updateState === "paused" ? badge(PAUSE_SYMBOL) : "";
+  let image = iconBase64;
+  const pixels = decodeIcon(iconBase64);
+  if (pixels) {
+    const filled = renderWaterFill(pixels, level, phase);
+    const png = UPNG.encode([filled.buffer as ArrayBuffer], ICON_SIZE, ICON_SIZE, 0);
+    image = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+  }
+  // An icon that cannot be decoded (the small JPEG used offline) stays as it is,
+  // with the percentage on it.
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}">
-  <defs>${GRAYSCALE_FILTER}
-    <clipPath id="water">
-      <path d="${surface}L${ICON_SIZE} ${ICON_SIZE}L0 ${ICON_SIZE}Z"/>
-    </clipPath>
-  </defs>
-  <image href="${iconBase64}" width="${ICON_SIZE}" height="${ICON_SIZE}" filter="url(#grayscale)"/>
-  <rect width="${ICON_SIZE}" height="${ICON_SIZE}" fill="#000" fill-opacity="0.45"/>
-  <image href="${iconBase64}" width="${ICON_SIZE}" height="${ICON_SIZE}" clip-path="url(#water)"/>
-  <path d="${surface}" fill="none" stroke="#fff" stroke-opacity="0.8" stroke-width="2.5" stroke-linecap="round"/>${percent}${paused}
+  <image href="${image}" width="${ICON_SIZE}" height="${ICON_SIZE}"/>${known ? percentLabel(Math.floor(share * 100)) : ""}${updateState === "paused" ? badge(PAUSE_SYMBOL) : ""}
 </svg>`;
 }
 
