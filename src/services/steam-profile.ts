@@ -1,5 +1,6 @@
 import streamDeck from "@elgato/streamdeck";
 import jpeg from "jpeg-js";
+import { GifReader } from "omggif";
 import UPNG from "upng-js";
 
 /**
@@ -18,7 +19,7 @@ const COMMUNITY_ASSETS_URL = "https://shared.fastly.steamstatic.com/community_as
 const REQUEST_TIMEOUT_MS = 5000;
 // Animated frames are a few megabytes.
 const DOWNLOAD_TIMEOUT_MS = 20000;
-// How long an answer about the equipped frame is trusted before Steam is asked again.
+// How long an answer about the equipped items is trusted before Steam is asked again.
 const RECHECK_AFTER_MS = 10 * 60 * 1000;
 
 // Stream Deck key icon size
@@ -32,31 +33,94 @@ const MIN_FRAME_DELAY_MS = 33;
 // Upper bound on the images kept in memory per avatar (6 s at 30 fps).
 const MAX_FRAMES = 180;
 
-type CacheEntry = { png: ArrayBuffer | null; imagePath: string | null; fetchedAt: number };
-
-const cache = new Map<string, CacheEntry>();
-const pending = new Map<string, Promise<ArrayBuffer | null>>();
+/** A profile item Steam serves as an image file. */
+type ItemEntry = { bytes: ArrayBuffer | null; imagePath: string | null };
+type CacheEntry = { frame: ItemEntry; animatedAvatar: ItemEntry; fetchedAt: number };
 
 /**
- * Pick which frames of an animation to keep so it plays no faster than
- * `MIN_FRAME_DELAY_MS` per frame and fits `MAX_FRAMES`, and how long each kept frame is shown.
+ * The profile items an account has equipped that show on its avatar, as the
+ * files Steam serves: the avatar frame (a PNG, animated or not) and the animated
+ * avatar (a GIF). `null` for an item the account does not have.
  */
-export function thinOutFrames(frameCount: number, delayMs: number): { indexes: number[]; frameDelayMs: number } {
-  if (frameCount <= 1) {
-    return { indexes: frameCount === 1 ? [0] : [], frameDelayMs: 0 };
+export type EquippedItems = { frame: ArrayBuffer | null; animatedAvatar: ArrayBuffer | null };
+
+const cache = new Map<string, CacheEntry>();
+const pending = new Map<string, Promise<EquippedItems>>();
+
+/**
+ * Plan how to play animations together as one: the moments (in milliseconds
+ * from the start) at which an image is drawn, and how long each is shown.
+ * `tracks` holds the frame delays of each animation; the shorter ones repeat
+ * within the longest. Plays no faster than `MIN_FRAME_DELAY_MS` per image and
+ * keeps to `MAX_FRAMES` images. Nothing animated gives one moment and a delay of 0.
+ */
+export function planTimeline(tracks: number[][]): { times: number[]; frameDelayMs: number } {
+  const animated = tracks.filter((delays) => delays.length > 1);
+  if (animated.length === 0) return { times: [0], frameDelayMs: 0 };
+
+  const duration = Math.max(...animated.map((delays) => delays.reduce((sum, delay) => sum + delay, 0)));
+  const fastest = Math.min(...animated.map((delays) => Math.min(...delays)));
+  const frameDelayMs = Math.max(MIN_FRAME_DELAY_MS, fastest, Math.ceil(duration / MAX_FRAMES));
+  const count = Math.max(1, Math.round(duration / frameDelayMs));
+
+  return { times: Array.from({ length: count }, (_, i) => i * frameDelayMs), frameDelayMs };
+}
+
+/**
+ * Which frame of an animation with the given frame delays shows at `timeMs`;
+ * the animation repeats when the time runs past its end.
+ */
+export function frameAt(delays: number[], timeMs: number): number {
+  const duration = delays.reduce((sum, delay) => sum + delay, 0);
+  if (delays.length <= 1 || duration <= 0) return 0;
+
+  let time = timeMs % duration;
+  for (let i = 0; i < delays.length; i++) {
+    if (time < delays[i]) return i;
+    time -= delays[i];
+  }
+  return delays.length - 1;
+}
+
+type DecodedAnimation = { width: number; height: number; frames: Uint8Array[]; delays: number[] };
+
+// A GIF frame without a usable delay is shown this long, as browsers do.
+const DEFAULT_GIF_DELAY_MS = 100;
+
+/**
+ * Decode a GIF into full RGBA frames (each frame of a GIF only holds what
+ * changed since the one before) and their delays in milliseconds.
+ */
+export function decodeGif(gif: Uint8Array): DecodedAnimation {
+  const reader = new GifReader(gif);
+  const { width, height } = reader;
+  const canvas = new Uint8Array(width * height * 4);
+  const frames: Uint8Array[] = [];
+  const delays: number[] = [];
+
+  let previous: Uint8Array | null = null;
+  for (let i = 0; i < reader.numFrames(); i++) {
+    const info = reader.frameInfo(i);
+
+    // What the frame before asked to be done with its area once it was shown.
+    if (i > 0) {
+      const before = reader.frameInfo(i - 1);
+      if (before.disposal === 2) {
+        for (let y = before.y; y < before.y + before.height; y++) {
+          canvas.fill(0, (y * width + before.x) * 4, (y * width + before.x + before.width) * 4);
+        }
+      } else if (before.disposal === 3 && previous) {
+        canvas.set(previous);
+      }
+    }
+    if (info.disposal === 3) previous = canvas.slice();
+
+    reader.decodeAndBlitFrameRGBA(i, canvas);
+    frames.push(canvas.slice());
+    delays.push(info.delay > 1 ? info.delay * 10 : DEFAULT_GIF_DELAY_MS);
   }
 
-  const delay = delayMs > 0 ? delayMs : 100;
-  let step = Math.max(1, Math.round(MIN_FRAME_DELAY_MS / delay));
-  // A very long animation is thinned out further rather than held in memory in full.
-  step = Math.max(step, Math.ceil(frameCount / MAX_FRAMES));
-
-  const indexes: number[] = [];
-  for (let i = 0; i < frameCount; i += step) {
-    indexes.push(i);
-  }
-
-  return { indexes, frameDelayMs: delay * step };
+  return { width, height, frames, delays };
 }
 
 /**
@@ -145,63 +209,127 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 /**
- * Draw an avatar with its (possibly animated) avatar frame around it.
+ * Draw an avatar with its avatar frame around it. Both may be animated: the
+ * frame when its PNG is, the avatar when the account's animated avatar (a GIF)
+ * is passed. Without a frame the avatar fills the key.
  *
  * Every image is a finished key-sized PNG: Stream Deck only has to show it,
  * which is what makes a smooth animation affordable. With `animated: false`
- * only the first frame is drawn.
+ * only one image is drawn, from the still avatar and the frame's first frame.
  *
  * Drawing a full animation takes a second or two, so the work is spread out
  * to keep the plugin responsive meanwhile.
  */
 export async function renderFramedAvatar(
   avatarPng: Uint8Array,
-  framePng: ArrayBuffer,
-  options: { animated: boolean },
+  framePng: ArrayBuffer | null,
+  options: { animated: boolean; animatedAvatarGif?: ArrayBuffer | null },
 ): Promise<FramedAvatar> {
-  const avatarImage = UPNG.decode(toArrayBuffer(avatarPng));
-  const avatarPixels = new Uint8Array(UPNG.toRGBA8(avatarImage)[0]);
-
-  // The avatar, inset on an otherwise transparent key-sized canvas.
-  const avatarSize = Math.round(ICON_SIZE / FRAME_TO_AVATAR_RATIO);
+  // With a frame, the avatar is inset on an otherwise transparent key-sized canvas.
+  const avatarSize = framePng ? Math.round(ICON_SIZE / FRAME_TO_AVATAR_RATIO) : ICON_SIZE;
   const offset = Math.round((ICON_SIZE - avatarSize) / 2);
-  const inset = resizeRgba(avatarPixels, avatarImage.width, avatarImage.height, avatarSize, avatarSize);
-  const canvas = new Uint8Array(ICON_SIZE * ICON_SIZE * 4);
-  for (let y = 0; y < avatarSize; y++) {
-    const row = inset.subarray(y * avatarSize * 4, (y + 1) * avatarSize * 4);
-    canvas.set(row, ((y + offset) * ICON_SIZE + offset) * 4);
+
+  let avatar: DecodedAnimation;
+  if (options.animated && options.animatedAvatarGif) {
+    avatar = decodeGif(new Uint8Array(options.animatedAvatarGif));
+  } else {
+    const image = UPNG.decode(toArrayBuffer(avatarPng));
+    avatar = {
+      width: image.width,
+      height: image.height,
+      frames: [new Uint8Array(UPNG.toRGBA8(image)[0])],
+      delays: [0],
+    };
   }
 
-  const frameImage = UPNG.decode(framePng);
-  const framePixels = UPNG.toRGBA8(frameImage);
-  const thinned = thinOutFrames(framePixels.length, frameImage.frames[0]?.delay ?? 0);
-  const indexes = options.animated ? thinned.indexes : thinned.indexes.slice(0, 1);
+  let frame: DecodedAnimation | null = null;
+  if (framePng) {
+    const image = UPNG.decode(framePng);
+    const pixels = UPNG.toRGBA8(image);
+    const count = options.animated ? pixels.length : 1;
+    frame = {
+      width: image.width,
+      height: image.height,
+      frames: pixels.slice(0, count).map((buffer) => new Uint8Array(buffer)),
+      // APNG frames without a delay are shown as fast as browsers allow, like GIFs.
+      delays: image.frames.slice(0, count).map((info) => (info.delay > 0 ? info.delay : DEFAULT_GIF_DELAY_MS)),
+    };
+    if (frame.delays.length < frame.frames.length) frame.delays = frame.frames.map(() => 0);
+  }
+
+  // Each source frame is resized once, however often the timeline shows it.
+  const avatarCanvases = new Map<number, Uint8Array>();
+  const avatarCanvas = (index: number): Uint8Array => {
+    let canvas = avatarCanvases.get(index);
+    if (!canvas) {
+      const inset = resizeRgba(avatar.frames[index], avatar.width, avatar.height, avatarSize, avatarSize);
+      canvas = new Uint8Array(ICON_SIZE * ICON_SIZE * 4);
+      for (let y = 0; y < avatarSize; y++) {
+        const row = inset.subarray(y * avatarSize * 4, (y + 1) * avatarSize * 4);
+        canvas.set(row, ((y + offset) * ICON_SIZE + offset) * 4);
+      }
+      avatarCanvases.set(index, canvas);
+    }
+    return canvas;
+  };
+
+  const frameOverlays = new Map<number, Uint8Array>();
+  const frameOverlay = (source: DecodedAnimation, index: number): Uint8Array => {
+    let overlay = frameOverlays.get(index);
+    if (!overlay) {
+      overlay = resizeRgba(source.frames[index], source.width, source.height, ICON_SIZE, ICON_SIZE);
+      frameOverlays.set(index, overlay);
+    }
+    return overlay;
+  };
+
+  const timeline = planTimeline([avatar.delays, frame?.delays ?? []]);
 
   const images: string[] = [];
-  for (const index of indexes) {
-    const frame = resizeRgba(
-      new Uint8Array(framePixels[index]),
-      frameImage.width,
-      frameImage.height,
-      ICON_SIZE,
-      ICON_SIZE,
-    );
-    images.push(toPngDataUri(blendOver(canvas, frame), ICON_SIZE, ICON_SIZE));
+  for (const time of timeline.times) {
+    const canvas = avatarCanvas(frameAt(avatar.delays, time));
+    const drawn = frame ? blendOver(canvas, frameOverlay(frame, frameAt(frame.delays, time))) : canvas;
+    images.push(toPngDataUri(drawn, ICON_SIZE, ICON_SIZE));
 
     await new Promise((resolve) => setImmediate(resolve));
   }
 
-  return { images, frameDelayMs: images.length > 1 ? thinned.frameDelayMs : 0 };
+  return { images, frameDelayMs: images.length > 1 ? timeline.frameDelayMs : 0 };
 }
 
+type EquippedItemsResponse = {
+  response?: { avatar_frame?: { image_small?: string }; animated_avatar?: { image_small?: string } };
+};
+
 /**
- * Ask Steam which avatar frame an account has equipped and get its image.
- * The image is not downloaded again when it is the one in `previous`.
+ * Get the file of an equipped item, unless it is the one we already have.
  */
-async function fetchAvatarFrame(
-  steamId64: string,
-  previous: CacheEntry | undefined,
-): Promise<{ png: ArrayBuffer | null; imagePath: string | null }> {
+async function fetchItem(imagePath: string | undefined, extension: string, previous: ItemEntry): Promise<ItemEntry> {
+  if (!imagePath) return { bytes: null, imagePath: null }; // not equipped
+
+  // The path comes from the network; only accept the shape Steam uses.
+  if (!new RegExp(`^items/\\d+/[0-9a-f]+\\.${extension}$`, "i").test(imagePath)) {
+    throw new Error("Unexpected profile item path");
+  }
+
+  if (previous.bytes && previous.imagePath === imagePath) return previous; // still the same item
+
+  const response = await fetch(`${COMMUNITY_ASSETS_URL}${imagePath}`, {
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`Profile item download answered ${response.status}`);
+  }
+
+  return { bytes: await response.arrayBuffer(), imagePath };
+}
+
+const NOTHING: ItemEntry = { bytes: null, imagePath: null };
+
+/**
+ * Ask Steam which avatar frame and animated avatar an account has equipped and get their files.
+ */
+async function fetchEquippedItems(steamId64: string, previous: CacheEntry | undefined): Promise<CacheEntry> {
   const itemsResponse = await fetch(`${EQUIPPED_ITEMS_URL}?steamid=${encodeURIComponent(steamId64)}`, {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -209,62 +337,62 @@ async function fetchAvatarFrame(
     throw new Error(`Steam API answered ${itemsResponse.status}`);
   }
 
-  const items = (await itemsResponse.json()) as { response?: { avatar_frame?: { image_small?: string } } };
-  const imagePath = items.response?.avatar_frame?.image_small;
-  if (!imagePath) return { png: null, imagePath: null }; // no frame equipped
+  const items = ((await itemsResponse.json()) as EquippedItemsResponse).response;
+  const [frame, animatedAvatar] = await Promise.all([
+    fetchItem(items?.avatar_frame?.image_small, "png", previous?.frame ?? NOTHING),
+    fetchItem(items?.animated_avatar?.image_small, "gif", previous?.animatedAvatar ?? NOTHING),
+  ]);
 
-  // The path comes from the network; only accept the shape Steam uses.
-  if (!/^items\/\d+\/[0-9a-f]+\.png$/i.test(imagePath)) {
-    throw new Error("Unexpected avatar frame path");
-  }
-
-  if (previous?.png && previous.imagePath === imagePath) {
-    return { png: previous.png, imagePath }; // still the same frame
-  }
-
-  const imageResponse = await fetch(`${COMMUNITY_ASSETS_URL}${imagePath}`, {
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
-  if (!imageResponse.ok) {
-    throw new Error(`Avatar frame download answered ${imageResponse.status}`);
-  }
-
-  return { png: await imageResponse.arrayBuffer(), imagePath };
+  return { frame, animatedAvatar, fetchedAt: Date.now() };
 }
 
 /**
- * The avatar frame an account has equipped, as the (possibly animated) PNG Steam
- * serves, or `null` when it has none or it cannot be fetched (offline, ...).
+ * The avatar frame and animated avatar an account has equipped, or `null` for
+ * each it does not have or that cannot be fetched (offline, ...).
  *
  * Results are kept in memory; Steam is asked again after a while, or at once
- * with `recheck`, so a frame changed on Steam is picked up. As long as the
- * frame is the same, the very same buffer is returned.
+ * with `recheck`, so an item changed on Steam is picked up. As long as an item
+ * is the same, the very same buffer is returned for it.
  */
-export function getAvatarFrame(steamId64: string, options: { recheck?: boolean } = {}): Promise<ArrayBuffer | null> {
-  if (!/^\d+$/.test(steamId64)) return Promise.resolve(null);
+export function getEquippedItems(steamId64: string, options: { recheck?: boolean } = {}): Promise<EquippedItems> {
+  if (!/^\d+$/.test(steamId64)) return Promise.resolve({ frame: null, animatedAvatar: null });
 
   const cached = cache.get(steamId64);
   if (cached && !options.recheck && Date.now() - cached.fetchedAt < RECHECK_AFTER_MS) {
-    return Promise.resolve(cached.png);
+    return Promise.resolve({ frame: cached.frame.bytes, animatedAvatar: cached.animatedAvatar.bytes });
   }
 
   const running = pending.get(steamId64);
   if (running) return running;
 
-  const request = fetchAvatarFrame(steamId64, cached)
-    .catch((error) => {
-      streamDeck.logger.warn(`[SteamProfile] Failed to get the avatar frame: ${error}`);
-      // Offline, ...: keep showing the frame we have.
-      return { png: cached?.png ?? null, imagePath: cached?.imagePath ?? null };
+  const request = fetchEquippedItems(steamId64, cached)
+    .catch((error): CacheEntry => {
+      streamDeck.logger.warn(`[SteamProfile] Failed to get the equipped profile items: ${error}`);
+      // Offline, ...: keep showing what we have.
+      return {
+        frame: cached?.frame ?? NOTHING,
+        animatedAvatar: cached?.animatedAvatar ?? NOTHING,
+        fetchedAt: Date.now(),
+      };
     })
-    .then(({ png, imagePath }) => {
-      cache.set(steamId64, { png, imagePath, fetchedAt: Date.now() });
+    .then((entry) => {
+      cache.set(steamId64, entry);
       pending.delete(steamId64);
-      return png;
+      return { frame: entry.frame.bytes, animatedAvatar: entry.animatedAvatar.bytes };
     });
 
   pending.set(steamId64, request);
   return request;
+}
+
+/**
+ * The avatar frame an account has equipped (see `getEquippedItems`).
+ */
+export async function getAvatarFrame(
+  steamId64: string,
+  options: { recheck?: boolean } = {},
+): Promise<ArrayBuffer | null> {
+  return (await getEquippedItems(steamId64, options)).frame;
 }
 
 const PROFILE_URL = "https://steamcommunity.com/profiles/";

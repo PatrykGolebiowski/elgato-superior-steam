@@ -1,35 +1,109 @@
+import { GifWriter } from "omggif";
 import UPNG from "upng-js";
 import { describe, expect, it } from "vitest";
-import { blendOver, renderFramedAvatar, resizeRgba, thinOutFrames } from "../../src/services/steam-profile";
+import {
+  blendOver,
+  decodeGif,
+  frameAt,
+  planTimeline,
+  renderFramedAvatar,
+  resizeRgba,
+} from "../../src/services/steam-profile";
 
-describe("thinOutFrames", () => {
-  it("keeps every frame of a 30 fps animation", () => {
-    const { indexes, frameDelayMs } = thinOutFrames(180, 33);
+const delays = (count: number, delayMs: number): number[] => Array.from({ length: count }, () => delayMs);
 
-    expect(indexes).toHaveLength(180);
+describe("planTimeline", () => {
+  it("draws every frame of a 30 fps animation", () => {
+    const { times, frameDelayMs } = planTimeline([delays(180, 33)]);
+
+    expect(times).toHaveLength(180);
     expect(frameDelayMs).toBe(33);
+    expect(times.slice(0, 3)).toEqual([0, 33, 66]);
   });
 
-  it("thins out an animation that is faster than 30 fps", () => {
-    const { indexes, frameDelayMs } = thinOutFrames(120, 16);
+  it("plays an animation that is faster than 30 fps at 30 fps", () => {
+    const { times, frameDelayMs } = planTimeline([delays(120, 16)]);
 
-    expect(indexes.slice(0, 3)).toEqual([0, 2, 4]);
-    expect(frameDelayMs).toBe(32);
+    expect(frameDelayMs).toBe(33);
+    expect(times).toHaveLength(58); // 1920 ms
   });
 
-  it("keeps all frames of a slow animation", () => {
-    expect(thinOutFrames(4, 250)).toEqual({ indexes: [0, 1, 2, 3], frameDelayMs: 250 });
+  it("keeps the pace of a slow animation", () => {
+    expect(planTimeline([delays(4, 250)])).toEqual({ times: [0, 250, 500, 750], frameDelayMs: 250 });
   });
 
-  it("limits how many frames a long animation keeps", () => {
-    const { indexes, frameDelayMs } = thinOutFrames(900, 33);
+  it("limits how many images a long animation takes", () => {
+    const { times, frameDelayMs } = planTimeline([delays(900, 33)]);
 
-    expect(indexes).toHaveLength(180);
+    expect(times).toHaveLength(180);
     expect(frameDelayMs).toBe(165);
   });
 
-  it("treats a single frame as a still image", () => {
-    expect(thinOutFrames(1, 0)).toEqual({ indexes: [0], frameDelayMs: 0 });
+  it("covers the longest of several animations", () => {
+    // an avatar of 3.3 s and a frame of 5 s
+    const { times, frameDelayMs } = planTimeline([delays(100, 33), delays(125, 40)]);
+
+    expect(frameDelayMs).toBe(33);
+    expect(times).toHaveLength(152);
+  });
+
+  it("treats still images as one moment", () => {
+    expect(planTimeline([[0], []])).toEqual({ times: [0], frameDelayMs: 0 });
+    expect(planTimeline([])).toEqual({ times: [0], frameDelayMs: 0 });
+  });
+});
+
+describe("frameAt", () => {
+  it("finds the frame showing at a moment", () => {
+    const track = [30, 40, 30];
+
+    expect(frameAt(track, 0)).toBe(0);
+    expect(frameAt(track, 29)).toBe(0);
+    expect(frameAt(track, 30)).toBe(1);
+    expect(frameAt(track, 69)).toBe(1);
+    expect(frameAt(track, 70)).toBe(2);
+  });
+
+  it("repeats an animation that is shorter than the timeline", () => {
+    expect(frameAt([30, 40, 30], 100)).toBe(0);
+    expect(frameAt([30, 40, 30], 135)).toBe(1);
+  });
+
+  it("stays on the only frame of a still image", () => {
+    expect(frameAt([0], 500)).toBe(0);
+    expect(frameAt([], 500)).toBe(0);
+  });
+});
+
+/**
+ * A 16x16 GIF: frame 1 is all of palette colour 1, frame 2 only repaints the
+ * top-left 8x8 with colour 2 (the rest is kept from frame 1).
+ */
+function twoFrameGif(): Uint8Array {
+  const buffer = new Uint8Array(4096);
+  const palette = [0x000000, 0xff0000, 0x00ff00, 0x0000ff];
+  const writer = new GifWriter(buffer, 16, 16, { palette, loop: 0 });
+
+  writer.addFrame(0, 0, 16, 16, new Uint8Array(16 * 16).fill(1), { delay: 4 });
+  writer.addFrame(0, 0, 8, 8, new Uint8Array(8 * 8).fill(2), { delay: 20 });
+
+  return buffer.subarray(0, writer.end());
+}
+
+describe("decodeGif", () => {
+  it("gives every frame in full, with its delay", () => {
+    const { width, height, frames, delays: frameDelays } = decodeGif(twoFrameGif());
+    const pixel = (frame: Uint8Array, x: number, y: number): number[] => [
+      ...frame.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4),
+    ];
+
+    expect([width, height]).toEqual([16, 16]);
+    expect(frameDelays).toEqual([40, 200]);
+    expect(frames).toHaveLength(2);
+
+    expect(pixel(frames[0], 2, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixel(frames[1], 2, 2)).toEqual([0, 255, 0, 255]); // repainted
+    expect(pixel(frames[1], 12, 12)).toEqual([255, 0, 0, 255]); // kept from frame 1
   });
 });
 
@@ -115,5 +189,39 @@ describe("renderFramedAvatar", () => {
 
     expect(rendered.images).toHaveLength(1);
     expect(rendered.frameDelayMs).toBe(0);
+  });
+
+  it("animates an animated avatar inside the frame", async () => {
+    const gif = twoFrameGif();
+    const animatedAvatarGif = gif.buffer.slice(gif.byteOffset, gif.byteOffset + gif.byteLength) as ArrayBuffer;
+    const stillFrame = UPNG.encode([pixels(3)], SIZE, SIZE, 0);
+
+    const rendered = await renderFramedAvatar(avatar, stillFrame, { animated: true, animatedAvatarGif });
+
+    // 240 ms at the faster frame's 40 ms
+    expect(rendered.frameDelayMs).toBe(40);
+    expect(rendered.images).toHaveLength(6);
+    expect(new Set(rendered.images).size).toBe(2);
+    expect(rendered.images[0]).not.toBe(rendered.images[1]);
+  });
+
+  it("animates an animated avatar without a frame, filling the key", async () => {
+    const gif = twoFrameGif();
+    const animatedAvatarGif = gif.buffer.slice(gif.byteOffset, gif.byteOffset + gif.byteLength) as ArrayBuffer;
+
+    const rendered = await renderFramedAvatar(avatar, null, { animated: true, animatedAvatarGif });
+
+    expect(rendered.images).toHaveLength(6);
+    expect(decode(rendered.images[0])).toEqual({ width: 144, height: 144 });
+  });
+
+  it("uses the still avatar when not animated", async () => {
+    const gif = twoFrameGif();
+    const animatedAvatarGif = gif.buffer.slice(gif.byteOffset, gif.byteOffset + gif.byteLength) as ArrayBuffer;
+
+    const withGif = await renderFramedAvatar(avatar, animatedFrame, { animated: false, animatedAvatarGif });
+    const without = await renderFramedAvatar(avatar, animatedFrame, { animated: false });
+
+    expect(withGif.images).toEqual(without.images);
   });
 });
