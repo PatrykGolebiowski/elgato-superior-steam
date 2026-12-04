@@ -8,7 +8,7 @@ A Stream Deck plugin for controlling the Steam client on Windows.
 - **App** – pick an installed app and launch it (with optional launch parameters), or open its news, properties, store page, community hub, or validate its files. An app can be launched as a specific account remembered on this PC; Steam is restarted as that account if someone else is signed in. The key shows the app's icon.
 - **Launch account** – start Steam signed in as one of the accounts remembered on this PC. The key shows the account's avatar, optionally with the avatar frame equipped on Steam (still or animated).
 
-App icons are in colour; while Steam runs an app, only that app's key keeps its colour. Big Picture and account keys are grayed out while Steam is not running.
+App icons are in colour; while Steam runs an app, only that app's key keeps its colour. An app that needs an update shows a download badge, which turns blue (with a progress bar) while Steam downloads it and into a pause sign while the update is paused. Big Picture and account keys are grayed out while Steam is not running.
 
 ## Requirements
 

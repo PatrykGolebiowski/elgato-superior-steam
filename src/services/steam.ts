@@ -6,6 +6,7 @@ import * as VDF from "@node-steam/vdf";
 import decodeIco from "decode-ico";
 import UPNG from "upng-js";
 
+import { AppUpdateState, parseDownloadProgress, readUpdateStates, updateStateFromFlags } from "./steam-content";
 import { readBigPictureState } from "./steam-log";
 import { isProcessRunning, readRegistryKey } from "./windows";
 
@@ -529,6 +530,48 @@ export class Steam {
    */
   getProcessLogPath(): string {
     return path.join(this.registry.steamPath, "logs", "gameprocess_log.txt");
+  }
+
+  /**
+   * Log in which Steam reports apps needing, getting and finishing updates.
+   */
+  getContentLogPath(): string {
+    return path.join(this.registry.steamPath, "logs", "content_log.txt");
+  }
+
+  /**
+   * The update state of every installed app that has one: what its manifest
+   * said when the library was read, corrected by what Steam logged since.
+   */
+  async getUpdateStates(): Promise<Map<string, AppUpdateState>> {
+    const states = new Map<string, AppUpdateState>();
+    for (const app of this.library.installedApps) {
+      states.set(String(app.id), updateStateFromFlags(app.stateFlags));
+    }
+
+    for (const [appId, state] of await readUpdateStates(this.getContentLogPath())) {
+      states.set(appId, state);
+    }
+
+    return states;
+  }
+
+  /**
+   * How far the download of an app is (0 to 1), or `null` when Steam's manifest does not say.
+   */
+  async getDownloadProgress(appId: string): Promise<number | null> {
+    if (!/^\d+$/.test(appId)) return null;
+
+    for (const folder of this.library.libraryFolders) {
+      try {
+        const manifest = await fs.readFile(path.join(folder.path, `appmanifest_${appId}.acf`), "utf-8");
+        return parseDownloadProgress(manifest);
+      } catch {
+        // not in this library folder
+      }
+    }
+
+    return null;
   }
 
   getSteamExe(): string {
