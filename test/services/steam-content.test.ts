@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import UPNG from "upng-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { compositeAppIcon } from "../../src/services/image-compositor";
 import {
@@ -196,28 +197,57 @@ describe("content log on disk", () => {
 });
 
 describe("compositeAppIcon", () => {
-  const icon = "data:image/png;base64,AAAA";
+  // A plain red, opaque icon
+  const red = new Uint8Array(16 * 16 * 4);
+  for (let i = 0; i < red.length; i += 4) red.set([255, 0, 0, 255], i);
+  const icon = `data:image/png;base64,${Buffer.from(UPNG.encode([red.buffer], 16, 16, 0)).toString("base64")}`;
+
   const svg = (dataUri: string): string =>
     Buffer.from(dataUri.slice(dataUri.indexOf(",") + 1), "base64").toString("utf8");
+
+  /** The pixel at (x, y) of the image embedded in a composited icon. */
+  function pixel(dataUri: string, x: number, y: number): number[] {
+    const href = /href="data:image\/png;base64,([^"]+)"/.exec(svg(dataUri))?.[1] ?? "";
+    const png = Buffer.from(href, "base64");
+    const image = UPNG.decode(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer);
+    const rgba = new Uint8Array(UPNG.toRGBA8(image)[0]);
+    return [...rgba.subarray((y * image.width + x) * 4, (y * image.width + x) * 4 + 4)];
+  }
 
   it("draws no badge for an app that is up to date", () => {
     expect(svg(compositeAppIcon(icon, { grayscale: true }))).not.toContain("<circle");
   });
 
   it("draws a badge for an app that needs an update", () => {
-    const image = svg(compositeAppIcon(icon, { updateState: "pending", progress: 0.5 }));
+    const image = compositeAppIcon(icon, { updateState: "pending", progress: 0.5 });
 
-    expect(image).toContain("<circle");
-    expect(image).not.toContain("clipPath"); // nothing is filling up yet
+    expect(svg(image)).toContain("<circle");
+    expect(svg(image)).not.toContain("%<");
+    expect(pixel(image, 8, 2)).toEqual([255, 0, 0, 255]); // the icon itself is untouched
   });
 
   it("fills the icon of an app being downloaded up to its progress", () => {
-    const image = svg(compositeAppIcon(icon, { updateState: "updating", progress: 0.5 }));
+    const image = compositeAppIcon(icon, { updateState: "updating", progress: 0.5 });
 
-    expect(image).toContain("clipPath");
-    expect(image).toContain(">50%<");
-    expect(image).toContain("M0 72.0L"); // the water's surface starts half way up
-    expect(image).not.toContain("<circle");
+    expect(svg(image)).toContain(">50%<");
+    expect(svg(image)).not.toContain("<circle");
+
+    // gray and dimmed above the water, in colour below it
+    const [r, g, b, a] = pixel(image, 72, 20);
+    expect(r).toBe(g);
+    expect(g).toBe(b);
+    expect(r).toBeLessThan(100);
+    expect(a).toBe(255);
+    expect(pixel(image, 72, 130)).toEqual([255, 0, 0, 255]);
+  });
+
+  it("is gray all over at the start and in colour all over at the end", () => {
+    const start = pixel(compositeAppIcon(icon, { updateState: "updating", progress: 0 }), 72, 100);
+    expect(start[0]).toBe(start[1]);
+
+    const end = compositeAppIcon(icon, { updateState: "updating", progress: 1 });
+    expect(pixel(end, 72, 0)).toEqual([255, 0, 0, 255]);
+    expect(svg(end)).toContain(">100%<");
   });
 
   it("moves the wave of an app being downloaded, not of a paused one", () => {
@@ -231,5 +261,13 @@ describe("compositeAppIcon", () => {
 
   it("shows no percentage while the progress is unknown", () => {
     expect(svg(compositeAppIcon(icon, { updateState: "updating" }))).not.toContain("%<");
+  });
+
+  it("keeps an icon it cannot decode, with the percentage on it", () => {
+    const jpeg = "data:image/jpeg;base64,AAAA";
+    const image = svg(compositeAppIcon(jpeg, { updateState: "updating", progress: 0.3 }));
+
+    expect(image).toContain(`href="${jpeg}"`);
+    expect(image).toContain(">30%<");
   });
 });
