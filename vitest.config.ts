@@ -1,6 +1,8 @@
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Actions are decorated classes, which Node cannot run as they are.
+  oxc: { decorator: { legacy: true } },
   test: {
     environment: "node",
 

@@ -1,7 +1,8 @@
 import streamDeck from "@elgato/streamdeck";
-import jpeg from "jpeg-js";
 import { GifReader } from "omggif";
 import UPNG from "upng-js";
+
+import { toPngDataUri } from "./png";
 
 /**
  * An avatar with the account's avatar frame drawn around it, ready to show on a key.
@@ -19,8 +20,6 @@ const COMMUNITY_ASSETS_URL = "https://shared.fastly.steamstatic.com/community_as
 const REQUEST_TIMEOUT_MS = 5000;
 // Animated frames are a few megabytes.
 const DOWNLOAD_TIMEOUT_MS = 20000;
-// How long an answer about the equipped items is trusted before Steam is asked again.
-const RECHECK_AFTER_MS = 10 * 60 * 1000;
 
 // Stream Deck key icon size
 const ICON_SIZE = 144;
@@ -35,7 +34,7 @@ const MAX_FRAMES = 180;
 
 /** A profile item Steam serves as an image file. */
 type ItemEntry = { bytes: ArrayBuffer | null; imagePath: string | null };
-type CacheEntry = { frame: ItemEntry; animatedAvatar: ItemEntry; fetchedAt: number };
+type CacheEntry = { frame: ItemEntry; animatedAvatar: ItemEntry };
 
 /**
  * The profile items an account has equipped that show on its avatar, as the
@@ -198,12 +197,6 @@ export function blendOver(base: Uint8Array, overlay: Uint8Array): Uint8Array {
   return result;
 }
 
-function toPngDataUri(rgba: Uint8Array, width: number, height: number): string {
-  const pixels = rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength) as ArrayBuffer;
-  const encoded = UPNG.encode([pixels], width, height, 0);
-  return `data:image/png;base64,${Buffer.from(encoded).toString("base64")}`;
-}
-
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
@@ -217,8 +210,8 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
  * which is what makes a smooth animation affordable. With `animated: false`
  * only one image is drawn, from the still avatar and the frame's first frame.
  *
- * Drawing a full animation takes a second or two, so the work is spread out
- * to keep the plugin responsive meanwhile.
+ * Drawing a full animation takes a moment, so the work is spread out to keep
+ * the plugin responsive meanwhile.
  */
 export async function renderFramedAvatar(
   avatarPng: Uint8Array,
@@ -343,22 +336,22 @@ async function fetchEquippedItems(steamId64: string, previous: CacheEntry | unde
     fetchItem(items?.animated_avatar?.image_small, "gif", previous?.animatedAvatar ?? NOTHING),
   ]);
 
-  return { frame, animatedAvatar, fetchedAt: Date.now() };
+  return { frame, animatedAvatar };
 }
 
 /**
  * The avatar frame and animated avatar an account has equipped, or `null` for
  * each it does not have or that cannot be fetched (offline, ...).
  *
- * Results are kept in memory; Steam is asked again after a while, or at once
- * with `recheck`, so an item changed on Steam is picked up. As long as an item
- * is the same, the very same buffer is returned for it.
+ * Results are kept in memory; with `recheck`, Steam is asked again, so an item
+ * changed there is picked up. As long as an item is the same, the very same
+ * buffer is returned for it.
  */
 export function getEquippedItems(steamId64: string, options: { recheck?: boolean } = {}): Promise<EquippedItems> {
   if (!/^\d+$/.test(steamId64)) return Promise.resolve({ frame: null, animatedAvatar: null });
 
   const cached = cache.get(steamId64);
-  if (cached && !options.recheck && Date.now() - cached.fetchedAt < RECHECK_AFTER_MS) {
+  if (cached && !options.recheck) {
     return Promise.resolve({ frame: cached.frame.bytes, animatedAvatar: cached.animatedAvatar.bytes });
   }
 
@@ -372,7 +365,6 @@ export function getEquippedItems(steamId64: string, options: { recheck?: boolean
       return {
         frame: cached?.frame ?? NOTHING,
         animatedAvatar: cached?.animatedAvatar ?? NOTHING,
-        fetchedAt: Date.now(),
       };
     })
     .then((entry) => {
@@ -386,6 +378,13 @@ export function getEquippedItems(steamId64: string, options: { recheck?: boolean
 }
 
 /**
+ * Whether `getEquippedItems` can answer for an account without asking Steam.
+ */
+export function hasEquippedItems(steamId64: string): boolean {
+  return cache.has(steamId64);
+}
+
+/**
  * The avatar frame an account has equipped (see `getEquippedItems`).
  */
 export async function getAvatarFrame(
@@ -393,91 +392,4 @@ export async function getAvatarFrame(
   options: { recheck?: boolean } = {},
 ): Promise<ArrayBuffer | null> {
   return (await getEquippedItems(steamId64, options)).frame;
-}
-
-const PROFILE_URL = "https://steamcommunity.com/profiles/";
-
-type AvatarEntry = { image: string | null; url: string | null; fetchedAt: number };
-
-const avatarCache = new Map<string, AvatarEntry>();
-const pendingAvatars = new Map<string, Promise<string | null>>();
-
-/**
- * The address of the avatar in a Steam profile's XML, or `null` when it has none
- * of the expected shape. The first `avatarFull` is the profile's own; the ones
- * after it belong to its groups.
- */
-export function parseProfileAvatarUrl(profileXml: string): string | null {
-  const url = /<avatarFull>\s*(?:<!\[CDATA\[)?\s*([^\]<\s]+)/.exec(profileXml)?.[1];
-  // The address comes from the network; only accept Steam's avatar host.
-  return url && /^https:\/\/avatars\.[a-z0-9-]+\.steamstatic\.com\/[0-9a-f]{40}_full\.jpg$/i.test(url) ? url : null;
-}
-
-/**
- * Turn the JPEG Steam serves for an avatar into the PNG data URI the keys work with.
- */
-export function avatarJpegToPng(jpegBytes: Uint8Array): string {
-  const { width, height, data } = jpeg.decode(jpegBytes, { useTArray: true, formatAsRGBA: true });
-  return toPngDataUri(data, width, height);
-}
-
-async function fetchProfileAvatar(steamId64: string, previous: AvatarEntry | undefined): Promise<AvatarEntry> {
-  const profileResponse = await fetch(`${PROFILE_URL}${encodeURIComponent(steamId64)}?xml=1`, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!profileResponse.ok) {
-    throw new Error(`Steam profile answered ${profileResponse.status}`);
-  }
-
-  const url = parseProfileAvatarUrl(await profileResponse.text());
-  if (!url) {
-    throw new Error("No avatar in the Steam profile");
-  }
-  if (previous?.image && previous.url === url) {
-    return { ...previous, fetchedAt: Date.now() }; // still the same avatar
-  }
-
-  const imageResponse = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  if (!imageResponse.ok) {
-    throw new Error(`Avatar download answered ${imageResponse.status}`);
-  }
-
-  const image = avatarJpegToPng(new Uint8Array(await imageResponse.arrayBuffer()));
-  return { image, url, fetchedAt: Date.now() };
-}
-
-/**
- * The avatar an account shows on its Steam profile right now, as a PNG data URI,
- * or `null` when it cannot be fetched (offline, ...).
- *
- * Steam's client keeps a copy of the avatar on disk, but does not always renew
- * it when the avatar changes; the profile is what is current. Results are kept
- * in memory; Steam is asked again after a while, or at once with `recheck`. As
- * long as the avatar is the same, the very same string is returned.
- */
-export function getProfileAvatar(steamId64: string, options: { recheck?: boolean } = {}): Promise<string | null> {
-  if (!/^\d+$/.test(steamId64)) return Promise.resolve(null);
-
-  const cached = avatarCache.get(steamId64);
-  if (cached && !options.recheck && Date.now() - cached.fetchedAt < RECHECK_AFTER_MS) {
-    return Promise.resolve(cached.image);
-  }
-
-  const running = pendingAvatars.get(steamId64);
-  if (running) return running;
-
-  const request = fetchProfileAvatar(steamId64, cached)
-    .catch((error): AvatarEntry => {
-      streamDeck.logger.warn(`[SteamProfile] Failed to get the profile avatar: ${error}`);
-      // Offline, ...: keep the avatar we have.
-      return { image: cached?.image ?? null, url: cached?.url ?? null, fetchedAt: Date.now() };
-    })
-    .then((entry) => {
-      avatarCache.set(steamId64, entry);
-      pendingAvatars.delete(steamId64);
-      return entry.image;
-    });
-
-  pendingAvatars.set(steamId64, request);
-  return request;
 }
