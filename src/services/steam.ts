@@ -408,7 +408,7 @@ class SteamProtocol {
   }
 }
 
-class SteamUsers {
+export class SteamUsers {
   private static readonly debugPrefix = "[SteamUsers]";
 
   private _loggedInUsers: SteamUser[] = [];
@@ -429,8 +429,45 @@ class SteamUsers {
     return this._loggedInUsers;
   }
 
+  private steamPath = "";
+  /** When each account's cached avatar was last modified, as of the last read. */
+  private avatarModified = new Map<string, number>();
+
   private async initialize(steamPath: string): Promise<void> {
+    this.steamPath = steamPath;
     this._loggedInUsers = await this.parseUsersVDF(steamPath);
+  }
+
+  /**
+   * Read the avatars again that Steam has rewritten since they were read
+   * (it does so when an account changes its avatar). Returns whether any changed.
+   */
+  async refreshAvatars(): Promise<boolean> {
+    let changed = false;
+
+    for (const user of this._loggedInUsers) {
+      const avatarPath = path.join(this.steamPath, "config", "avatarcache", `${user.steamId64}.png`);
+
+      let modified: number;
+      try {
+        modified = (await fs.stat(avatarPath)).mtimeMs;
+      } catch {
+        continue; // no cached avatar (yet)
+      }
+      if (this.avatarModified.get(user.steamId64) === modified) continue;
+
+      const avatar = await this.getUserAvatar(this.steamPath, user.steamId64);
+      // Steam may be half way through writing the file; it is looked at again next time.
+      if (!avatar) continue;
+
+      this.avatarModified.set(user.steamId64, modified);
+      if (avatar !== user.avatarBase64) {
+        user.avatarBase64 = avatar;
+        changed = true;
+      }
+    }
+
+    return changed;
   }
 
   private async getUserAvatar(steamPath: string, steamId64: string): Promise<string> {
@@ -593,6 +630,13 @@ export class Steam {
   // Users
   getLoggedInUsers(): SteamUser[] {
     return this.users.loggedInUsers;
+  }
+
+  /**
+   * Pick up avatars changed on Steam since they were read. Returns whether any changed.
+   */
+  refreshUserAvatars(): Promise<boolean> {
+    return this.users.refreshAvatars();
   }
 
   // Steam control
