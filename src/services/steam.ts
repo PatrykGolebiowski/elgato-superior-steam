@@ -6,7 +6,8 @@ import * as VDF from "@node-steam/vdf";
 import decodeIco from "decode-ico";
 import UPNG from "upng-js";
 
-import { getWindowTitles, isProcessRunning, readRegistryKey } from "./windows";
+import { readBigPictureState } from "./steam-log";
+import { isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -343,12 +344,6 @@ class SteamProtocol {
     await open("steam://close/bigpicture");
   }
 
-  async isBigPictureRunning(): Promise<boolean> {
-    // Steam exposes no registry value for Big Picture, so look for its window instead.
-    const titles = await getWindowTitles("steam*");
-    return titles.some((title) => title.toLowerCase().includes("big picture"));
-  }
-
   async isSteamRunning(): Promise<boolean> {
     return isProcessRunning("steam.exe");
   }
@@ -567,7 +562,9 @@ export class Steam {
 
   // Big Picture
   async isBigPictureRunning(): Promise<boolean> {
-    return this.protocol.isBigPictureRunning();
+    // Steam exposes no registry value for Big Picture, and asking Windows for window
+    // titles can take seconds, so go by what Steam last logged.
+    return readBigPictureState(this.getProcessLogPath());
   }
 
   async launchBigPicture(): Promise<void> {

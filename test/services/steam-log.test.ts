@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseSteamLogLine, SteamLogEvent, SteamLogWatcher } from "../../src/services/steam-log";
+import { parseSteamLogLine, readBigPictureState, SteamLogEvent, SteamLogWatcher } from "../../src/services/steam-log";
 
 describe("parseSteamLogLine", () => {
   it("reports Big Picture being opened", () => {
@@ -127,5 +127,44 @@ describe("SteamLogWatcher", () => {
     await fs.writeFile(file, "[x] SSGL: UI mode (7->4)\r\n");
     await watcher.poll();
     expect(events).toEqual([]);
+  });
+});
+
+describe("readBigPictureState", () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "superior-steam-log-"));
+    file = path.join(dir, "gameprocess_log.txt");
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("goes by the last UI mode logged", async () => {
+    await fs.writeFile(
+      file,
+      "[x] SSGL: UI mode (0->7)\r\n[x] SSGL: UI mode (7->4)\r\n[x] SSGL: persona state flags\r\n",
+    );
+    await expect(readBigPictureState(file)).resolves.toBe(true);
+
+    await fs.appendFile(file, "[x] SSGL: UI mode (4->7)\r\n");
+    await expect(readBigPictureState(file)).resolves.toBe(false);
+  });
+
+  it("finds a UI mode logged long ago", async () => {
+    const filler = "[x] SSGL: persona state flags\r\n".repeat(4000); // > 64 KiB
+    await fs.writeFile(file, "[x] SSGL: UI mode (7->4)\r\n" + filler);
+
+    await expect(readBigPictureState(file)).resolves.toBe(true);
+  });
+
+  it("is false without a log or a UI mode", async () => {
+    await expect(readBigPictureState(file)).resolves.toBe(false);
+
+    await fs.writeFile(file, "[x] SSGL: persona state flags\r\n");
+    await expect(readBigPictureState(file)).resolves.toBe(false);
   });
 });

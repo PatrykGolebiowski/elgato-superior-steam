@@ -34,6 +34,47 @@ export function parseSteamLogLine(line: string): SteamLogEvent | null {
   return null;
 }
 
+// Enough to hold the last UI mode change in all but very long sessions.
+const TAIL_BYTES = 64 * 1024;
+
+async function readTail(file: string, bytes: number | null): Promise<string> {
+  const handle = await fs.open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    const from = bytes === null ? 0 : Math.max(0, size - bytes);
+    const buffer = Buffer.alloc(size - from);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+function lastUiMode(text: string): boolean | null {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const event = parseSteamLogLine(lines[i]);
+    if (event?.type === "uiMode") return event.bigPicture;
+  }
+  return null;
+}
+
+/**
+ * Whether Steam is in Big Picture, according to the last UI mode it logged.
+ * Steam logs its UI mode on startup, so the last entry belongs to the running client.
+ * Resolves to `false` when the log is missing or says nothing.
+ */
+export async function readBigPictureState(file: string): Promise<boolean> {
+  try {
+    const recent = lastUiMode(await readTail(file, TAIL_BYTES));
+    if (recent !== null) return recent;
+
+    return lastUiMode(await readTail(file, null)) ?? false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Follows Steam's process log and reports what it says as it is written.
  *
