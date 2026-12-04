@@ -40,5 +40,5 @@ Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest
 ## Notes
 
 - App icons are resolved through `api.steamcmd.net` the first time an app is used and remembered afterwards; offline, the small icon from Steam's local cache is used.
-- Account avatars come from the copy Steam's client keeps on this PC and, to follow a change, from the account's public Steam profile (asked once a minute while an account key is visible); the equipped avatar frame comes from Steam's web API.
+- Account avatars follow what Steam's client notes on this PC when an avatar changes, and the account's public Steam profile for changes made elsewhere; the equipped avatar frame and animated avatar come from Steam's web API. While an account key is visible, Steam is asked about them every 30 seconds.
 - This project is not affiliated with or endorsed by Valve.

@@ -12,11 +12,12 @@ import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
+import { AvatarTracker } from "../services/steam-avatar";
 import {
   EquippedItems,
   FramedAvatar,
   getEquippedItems,
-  getProfileAvatar,
+  hasEquippedItems,
   renderFramedAvatar,
 } from "../services/steam-profile";
 
@@ -33,13 +34,13 @@ const DEFAULT_AVATAR_FRAME_MODE: AvatarFrameMode = "static";
 
 type Animation = { timer: NodeJS.Timeout; busy: boolean; index: number };
 
-// How often Steam's cached avatars are checked for a change (a look at a few files).
-const AVATAR_CHECK_INTERVAL_MS = 5000;
-// Every this many avatar checks, the avatars on the accounts' Steam profiles are
-// checked too (asks Steam): its client does not always renew its cached copy.
-const PROFILE_CHECK_EVERY = 12;
-// Every this many avatar checks, the equipped avatar frames are checked too (asks Steam).
-const FRAME_CHECK_EVERY = 120;
+// How often to look whether Steam's client noted a changed avatar (a look at a file's date).
+const CLIENT_CHECK_INTERVAL_MS = 500;
+// How often to ask Steam about each account's avatar and equipped profile items.
+const STEAM_CHECK_INTERVAL_MS = 30 * 1000;
+// Steam can take a moment to name the profile items that go with a new avatar:
+// after a change, ask again after each of these pauses.
+const SETTLE_PAUSES_MS = [1000, 2000, 3000, 4000];
 
 /**
  * Launch Steam with a specific user account.
@@ -58,15 +59,26 @@ export class LaunchAccount extends SingletonAction<Settings> {
   /** The profile items last used for each account's keys, to notice a change. */
   private shownItems = new Map<string, EquippedItems>();
 
-  /** The avatar on each account's Steam profile, once known; newer than Steam's cached copy. */
-  private profileAvatars = new Map<string, string>();
+  /** The avatar each account has right now; newer than the copy Steam's client keeps. */
+  private avatars = new AvatarTracker();
+
+  /** The animated avatar each account had before it changed its avatar, not to be shown again. */
+  private outdated = new Map<string, ArrayBuffer | null>();
+
+  /** Accounts with a new avatar whose profile items are being asked for: no use animating yet. */
+  private awaitingItems = new Set<string>();
+
+  /** Counts avatar changes per account, so following up on one stops at the next. */
+  private changes = new Map<string, number>();
 
   /** Account shown on each visible key (action ID -> SteamID). */
   private keyAccounts = new Map<string, string>();
 
+  /** When Steam was last asked about each account. */
+  private steamChecks = new Map<string, number>();
+
+  private steamPath = "";
   private syncTimer: NodeJS.Timeout | null = null;
-  private syncing = false;
-  private syncChecks = 0;
 
   /**
    * While account keys are visible, keep them in step with Steam: an avatar or
@@ -74,19 +86,14 @@ export class LaunchAccount extends SingletonAction<Settings> {
    */
   private startSync(): void {
     if (this.syncTimer) return;
-    this.syncChecks = 0;
 
-    this.syncTimer = setInterval(async () => {
-      if (this.syncing) return;
-      this.syncing = true;
-      try {
-        await this.sync();
-      } catch (error) {
-        streamDeck.logger.error(`[LaunchAccount] Failed to sync avatars: ${error}`);
-      } finally {
-        this.syncing = false;
+    this.syncTimer = setInterval(() => {
+      for (const steamId64 of new Set(this.keyAccounts.values())) {
+        this.sync(steamId64).catch((error) => {
+          streamDeck.logger.error(`[LaunchAccount] Failed to sync avatar: ${error}`);
+        });
       }
-    }, AVATAR_CHECK_INTERVAL_MS);
+    }, CLIENT_CHECK_INTERVAL_MS);
   }
 
   private stopSync(): void {
@@ -96,41 +103,82 @@ export class LaunchAccount extends SingletonAction<Settings> {
     }
   }
 
-  private async sync(): Promise<void> {
-    const steam = await tryGetSteam();
-    if (!steam) return;
+  private async sync(steamId64: string): Promise<void> {
+    const known = this.avatars.image(steamId64) !== undefined;
+    let changed = await this.avatars.checkClient(this.steamPath, steamId64);
 
-    // Steam rewrites its cached avatar when an account changes it. Whoever just
-    // changed their avatar may have changed the frame as well: ask about that too.
-    const cacheChanged = await steam.refreshUserAvatars();
-    const check = this.syncChecks++;
+    if (!changed && Date.now() - (this.steamChecks.get(steamId64) ?? 0) >= STEAM_CHECK_INTERVAL_MS) {
+      this.steamChecks.set(steamId64, Date.now());
+      changed = await this.avatars.checkProfile(steamId64);
+      if (!changed) await this.recheckItems(steamId64);
+    }
+    if (!changed) return;
 
-    // The profile is asked on the first check, then every now and then, and at
-    // once when the cached copy changed (which says the avatar just changed).
-    let avatarsChanged = cacheChanged;
-    if (cacheChanged || check % PROFILE_CHECK_EVERY === 0) {
-      for (const steamId64 of new Set(this.keyAccounts.values())) {
-        const avatar = await getProfileAvatar(steamId64, { recheck: true });
-        if (avatar && avatar !== this.profileAvatars.get(steamId64)) {
-          this.profileAvatars.set(steamId64, avatar);
-          avatarsChanged = true;
-        }
-      }
+    if (known) {
+      await this.avatarChanged(steamId64);
+    } else {
+      await this.refresh(getSteamRunning(), steamId64);
+    }
+  }
+
+  /**
+   * Show an account's new avatar at once, and its animation as soon as Steam names it.
+   */
+  private async avatarChanged(steamId64: string): Promise<void> {
+    streamDeck.logger.info("[LaunchAccount] Avatar changed on Steam, updating keys");
+
+    const change = (this.changes.get(steamId64) ?? 0) + 1;
+    this.changes.set(steamId64, change);
+    const superseded = (): boolean => this.changes.get(steamId64) !== change;
+
+    const shown = this.shownItems.get(steamId64);
+    this.outdated.set(steamId64, shown?.animatedAvatar ?? null);
+
+    if (!shown) {
+      await this.refresh(getSteamRunning(), steamId64);
+      return; // only the plain avatar is shown
     }
 
-    const checkFrames = avatarsChanged || (check + 1) % FRAME_CHECK_EVERY === 0;
+    this.awaitingItems.add(steamId64);
+    await Promise.all([
+      this.refresh(getSteamRunning(), steamId64),
+      getEquippedItems(steamId64, { recheck: true }), // never rejects
+    ]);
+    if (superseded()) return;
+    this.awaitingItems.delete(steamId64);
+    await this.refresh(getSteamRunning(), steamId64);
 
-    let framesChanged = false;
-    if (checkFrames) {
-      for (const [steamId64, shown] of this.shownItems) {
-        const items = await getEquippedItems(steamId64, { recheck: avatarsChanged });
-        if (items.frame !== shown.frame || items.animatedAvatar !== shown.animatedAvatar) framesChanged = true;
-      }
+    for (const pause of SETTLE_PAUSES_MS) {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      if (superseded()) return;
+      await this.recheckItems(steamId64);
     }
 
-    if (avatarsChanged || framesChanged) {
-      streamDeck.logger.info("[LaunchAccount] Avatar changed on Steam, updating keys");
-      await this.refresh(getSteamRunning());
+    // Steam still names the same animated avatar: then it is the right one after all.
+    if (superseded()) return;
+    this.outdated.delete(steamId64);
+    await this.recheckItems(steamId64);
+  }
+
+  /**
+   * The profile items to show for an account.
+   */
+  private async getItems(steamId64: string, options: { recheck?: boolean } = {}): Promise<EquippedItems> {
+    const items = await getEquippedItems(steamId64, options);
+    const outdated = items.animatedAvatar !== null && items.animatedAvatar === this.outdated.get(steamId64);
+    return outdated ? { ...items, animatedAvatar: null } : items;
+  }
+
+  /**
+   * Ask Steam for the profile items an account has equipped, and show them if they changed.
+   */
+  private async recheckItems(steamId64: string): Promise<void> {
+    if (!this.shownItems.has(steamId64)) return;
+
+    const items = await this.getItems(steamId64, { recheck: true });
+    const shown = this.shownItems.get(steamId64);
+    if (shown && (items.frame !== shown.frame || items.animatedAvatar !== shown.animatedAvatar)) {
+      await this.refresh(getSteamRunning(), steamId64);
     }
   }
 
@@ -182,11 +230,12 @@ export class LaunchAccount extends SingletonAction<Settings> {
 
     const steam = await tryGetSteam();
     const account = steam?.getLoggedInUsers().find((user) => user.accountName === settings.accountName);
-    if (!account) return;
+    if (!steam || !account) return;
+    this.steamPath = steam.getSteamPath();
     this.keyAccounts.set(key.id, account.steamId64);
 
-    // The avatar on the account's profile when known, else the copy Steam cached.
-    const user = { ...account, avatarBase64: this.profileAvatars.get(account.steamId64) ?? account.avatarBase64 };
+    // The account's current avatar when known, else the copy Steam's client keeps.
+    const user = { ...account, avatarBase64: this.avatars.image(account.steamId64) ?? account.avatarBase64 };
 
     // No cached avatar: `undefined` restores the image defined in the manifest.
     if (!user.avatarBase64) {
@@ -197,26 +246,27 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const plainAvatar = steamRunning ? user.avatarBase64 : compositeAppIcon(user.avatarBase64, { grayscale: true });
     const mode = settings.avatarFrame ?? DEFAULT_AVATAR_FRAME_MODE;
     if (mode === "none") {
-      this.shownItems.delete(user.steamId64);
       await key.setImage(plainAvatar);
       return;
     }
 
-    // The profile items may have to be downloaded and drawn first; show the avatar meanwhile.
-    await key.setImage(plainAvatar);
-    const items = await getEquippedItems(user.steamId64);
-    this.shownItems.set(user.steamId64, items);
+    // The profile items may have to be downloaded first; show the avatar meanwhile.
+    if (!hasEquippedItems(user.steamId64)) await key.setImage(plainAvatar);
+    const items = await this.getItems(user.steamId64);
     if (this.renders.get(key.id) !== render) return;
+    this.shownItems.set(user.steamId64, items);
 
     // Show a still image at once; drawing a whole animation takes a moment.
     if (items.frame) {
       const still = await this.getFramedAvatar(user, items, false);
       if (this.renders.get(key.id) !== render || still.images.length === 0) return;
       await key.setImage(steamRunning ? still.images[0] : compositeAppIcon(still.images[0], { grayscale: true }));
+    } else {
+      await key.setImage(plainAvatar);
     }
 
     // Grayed out (Steam is off) keys stand still.
-    if (mode !== "animated" || !steamRunning) return;
+    if (mode !== "animated" || !steamRunning || this.awaitingItems.has(user.steamId64)) return;
     if (!items.frame && !items.animatedAvatar) return;
 
     const { images, frameDelayMs } = await this.getFramedAvatar(user, items, true);
@@ -286,12 +336,14 @@ export class LaunchAccount extends SingletonAction<Settings> {
   }
 
   /**
-   * Refresh all visible LaunchAccount action icons to reflect the current Steam running state.
+   * Refresh the visible LaunchAccount action icons (only those of one account
+   * when given) to reflect the current Steam running state.
    */
-  async refresh(steamRunning: boolean): Promise<void> {
+  async refresh(steamRunning: boolean, steamId64?: string): Promise<void> {
     await Promise.all(
       [...this.actions].map(async (action) => {
         if (!action.isKey()) return;
+        if (steamId64 && this.keyAccounts.get(action.id) !== steamId64) return;
 
         try {
           await this.render(action, await action.getSettings(), steamRunning);
