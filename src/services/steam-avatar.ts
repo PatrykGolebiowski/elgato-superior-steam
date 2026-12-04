@@ -78,6 +78,18 @@ export class AvatarTracker {
   }
 
   /**
+   * The account last used on this PC, of those checked: the one whose config
+   * Steam's client wrote most recently.
+   */
+  lastUsedAccount(): string | undefined {
+    let last: [string, number] | undefined;
+    for (const entry of this.configModified) {
+      if (!last || entry[1] > last[1]) last = entry;
+    }
+    return last?.[0];
+  }
+
+  /**
    * Look at what Steam's client noted on this PC; next to free unless it wrote
    * something. Returns whether the account's avatar changed.
    */

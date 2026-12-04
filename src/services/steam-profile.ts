@@ -21,6 +21,9 @@ const REQUEST_TIMEOUT_MS = 5000;
 // Animated frames are a few megabytes.
 const DOWNLOAD_TIMEOUT_MS = 20000;
 
+// How long Steam is left alone after a request failed (offline, too many requests, ...).
+const RETRY_AFTER_MS = 30 * 1000;
+
 // Stream Deck key icon size
 const ICON_SIZE = 144;
 // Steam draws an avatar frame larger than the avatar it surrounds (224 px around 184 px).
@@ -34,7 +37,7 @@ const MAX_FRAMES = 180;
 
 /** A profile item Steam serves as an image file. */
 type ItemEntry = { bytes: ArrayBuffer | null; imagePath: string | null };
-type CacheEntry = { frame: ItemEntry; animatedAvatar: ItemEntry };
+type CacheEntry = { frame: ItemEntry; animatedAvatar: ItemEntry; failedAt?: number };
 
 /**
  * The profile items an account has equipped that show on its avatar, as the
@@ -351,7 +354,8 @@ export function getEquippedItems(steamId64: string, options: { recheck?: boolean
   if (!/^\d+$/.test(steamId64)) return Promise.resolve({ frame: null, animatedAvatar: null });
 
   const cached = cache.get(steamId64);
-  if (cached && !options.recheck) {
+  const failedRecently = Date.now() - (cached?.failedAt ?? 0) < RETRY_AFTER_MS;
+  if (cached && (!options.recheck || failedRecently)) {
     return Promise.resolve({ frame: cached.frame.bytes, animatedAvatar: cached.animatedAvatar.bytes });
   }
 
@@ -365,6 +369,7 @@ export function getEquippedItems(steamId64: string, options: { recheck?: boolean
       return {
         frame: cached?.frame ?? NOTHING,
         animatedAvatar: cached?.animatedAvatar ?? NOTHING,
+        failedAt: Date.now(),
       };
     })
     .then((entry) => {
