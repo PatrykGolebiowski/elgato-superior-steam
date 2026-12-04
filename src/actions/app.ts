@@ -21,7 +21,12 @@ type Settings = {
   id: string;
   params?: string;
   actionMode?: ActionMode;
+  /** Account to launch the app as; missing or `CURRENT_ACCOUNT` = whoever is signed in. */
+  accountName?: string;
 };
+
+// Value of the "Account" setting that means "do not switch account".
+const CURRENT_ACCOUNT = "@current";
 
 // Changes arrive through Steam's log (see `checkRunningApp`); this only catches a missed one.
 const FALLBACK_POLL_INTERVAL_MS = 30000;
@@ -254,6 +259,24 @@ export class App extends SingletonAction<Settings> {
 
   override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {
     // Handle datasource requests
+    if (ev.payload instanceof Object && "event" in ev.payload && ev.payload.event === "steamUsers") {
+      // Always answer, otherwise the property inspector stays on "Loading..."
+      const steam = await tryGetSteam();
+      const items: DataSourceResult = [
+        { value: CURRENT_ACCOUNT, label: "Current account" },
+        ...(steam?.getLoggedInUsers() ?? []).map((user) => ({
+          value: user.accountName,
+          label: user.personaName || user.accountName,
+        })),
+      ];
+
+      await streamDeck.ui.sendToPropertyInspector({
+        event: "steamUsers",
+        items,
+      } satisfies DataSourcePayload);
+      return;
+    }
+
     if (ev.payload instanceof Object && "event" in ev.payload && ev.payload.event === "installedApps") {
       // Reload so newly installed apps / new accounts show up.
       // Always answer, otherwise the property inspector stays on "Loading..."
@@ -292,7 +315,11 @@ export class App extends SingletonAction<Settings> {
           // Mark first: the key should react before Steam does.
           await this.markLaunching(steam, settings.id);
           try {
-            await steam.launchApp(settings.id, settings.params);
+            await steam.launchApp(
+              settings.id,
+              settings.params,
+              settings.accountName && settings.accountName !== CURRENT_ACCOUNT ? settings.accountName : undefined,
+            );
           } catch (error) {
             this.clearLaunching();
             await this.showIcons(steam);
