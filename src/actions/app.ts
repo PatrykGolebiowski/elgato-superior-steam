@@ -37,15 +37,20 @@ const FALLBACK_POLL_INTERVAL_MS = 30000;
 // than this, the keys simply follow Steam's report then.
 const LAUNCH_CONFIRM_TIMEOUT_MS = 10000;
 
-// How often the download progress of an app being updated is read.
-const DOWNLOAD_PROGRESS_INTERVAL_MS = 2000;
+// The key of an app being downloaded is animated: one frame this often, the
+// wave repeating after `WAVE_FRAMES` frames. The download progress is read
+// once every `DOWNLOAD_PROGRESS_EVERY_FRAMES` frames.
+const DOWNLOAD_FRAME_INTERVAL_MS = 100;
+const WAVE_FRAMES = 16;
+const DOWNLOAD_PROGRESS_EVERY_FRAMES = 10;
 
 /**
  * Launch an installed Steam app, or open one of its Steam pages.
  *
  * Icons are in colour. While Steam runs an app, only that app keeps its colour
  * and the others are grayed out. An app that needs an update, is being updated
- * or has its update paused shows a badge, with a progress bar while downloading.
+ * or has its update paused shows it: a badge while it waits, and while it downloads
+ * a gray icon that fills up with its colours.
  */
 @action({ UUID: "com.humhunch.superior-steam.run-app" })
 export class App extends SingletonAction<Settings> {
@@ -61,7 +66,13 @@ export class App extends SingletonAction<Settings> {
   // What Steam is doing about each app's update, and how far its download is (0 to 1).
   private updateStates = new Map<string, AppUpdateState>();
   private downloadProgress = new Map<string, number>();
-  private progressTimer: NodeJS.Timeout | null = null;
+  // Chunks per depot, as Steam logged them; needed to turn its download state into progress.
+  private depotChunks = new Map<string, number>();
+  private downloadTimer: NodeJS.Timeout | null = null;
+  private wavePhase = 0;
+
+  /** App shown on each visible key (action ID -> app ID). */
+  private keyApps = new Map<string, string>();
 
   /** Last image sent to each key, so an unchanged icon is not sent (and redrawn) again. */
   private shownImages = new Map<string, string>();
@@ -83,7 +94,12 @@ export class App extends SingletonAction<Settings> {
     const updateState = this.shownUpdateState(appId);
     if (!grayscale && updateState === "none") return iconBase64;
 
-    return compositeAppIcon(iconBase64, { grayscale, updateState, progress: this.downloadProgress.get(appId) });
+    return compositeAppIcon(iconBase64, {
+      grayscale,
+      updateState,
+      progress: this.downloadProgress.get(appId),
+      wavePhase: this.wavePhase / WAVE_FRAMES,
+    });
   }
 
   /**
@@ -95,79 +111,102 @@ export class App extends SingletonAction<Settings> {
   }
 
   /**
-   * Steam reported apps needing, getting, pausing or finishing an update.
+   * Steam reported apps needing, getting, pausing or finishing an update, or
+   * how many chunks a depot it starts downloading has.
    */
-  async updateStatesChanged(changes: Map<string, AppUpdateState>): Promise<void> {
+  async updateStatesChanged(changes: Map<string, AppUpdateState>, depotChunks: Map<string, number>): Promise<void> {
+    for (const [depotId, chunks] of depotChunks) {
+      this.depotChunks.set(depotId, chunks);
+    }
     for (const [appId, state] of changes) {
       this.updateStates.set(appId, state);
       if (state === "none" || state === "pending") {
         this.downloadProgress.delete(appId);
       }
     }
-    this.followDownloads();
+    if (changes.size === 0) return;
 
     try {
       const steam = await tryGetSteam();
-      if (steam) await this.showIcons(steam);
+      if (!steam) return;
+
+      await this.readDownloadProgress(steam);
+      await this.showIcons(steam);
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to show update states: ${error}`);
     }
+    this.followDownloads();
   }
 
   /**
-   * App IDs on visible keys that Steam is updating right now.
+   * Apps on visible keys in one of the given update states.
    */
-  private async updatingAppIds(): Promise<string[]> {
-    const appIds = new Set<string>();
-    for (const action of this.actions) {
-      if (!action.isKey()) continue;
-
-      const { id } = await action.getSettings();
-      if (id && this.shownUpdateState(id) === "updating") appIds.add(id);
-    }
-    return [...appIds];
+  private visibleAppIds(...states: AppUpdateState[]): string[] {
+    const appIds = new Set(this.keyApps.values());
+    return [...appIds].filter((appId) => states.includes(this.shownUpdateState(appId)));
   }
 
   /**
-   * While an app on a key is being updated, keep reading how far its download is.
-   * Steam does not log progress; it is read from the app's manifest.
+   * Read how far the downloads of the apps on visible keys are.
+   */
+  private async readDownloadProgress(steam: Steam): Promise<void> {
+    for (const appId of this.visibleAppIds("updating", "paused")) {
+      const progress = await steam.getDownloadProgress(appId, this.depotChunks);
+      // Steam drops its download state once everything is downloaded and it puts
+      // the files in place; the key keeps what it showed last.
+      if (progress !== null) this.downloadProgress.set(appId, progress);
+    }
+  }
+
+  /**
+   * While an app on a visible key is being updated, animate its key and keep
+   * reading how far the download is.
    */
   private followDownloads(): void {
-    const anyUpdating = [...this.updateStates.values()].includes("updating");
-    if (!anyUpdating) {
-      if (this.progressTimer) {
-        clearInterval(this.progressTimer);
-        this.progressTimer = null;
+    if (this.visibleAppIds("updating").length === 0) {
+      if (this.downloadTimer) {
+        clearInterval(this.downloadTimer);
+        this.downloadTimer = null;
       }
       return;
     }
-    if (this.progressTimer) return;
+    if (this.downloadTimer) return;
 
     let busy = false;
-    this.progressTimer = setInterval(async () => {
+    let frame = 0;
+    this.downloadTimer = setInterval(async () => {
+      // A key that is slow to take an image skips a frame instead of queueing them up.
       if (busy) return;
       busy = true;
       try {
         const steam = await tryGetSteam();
         if (!steam) return;
 
-        let changed = false;
-        for (const appId of await this.updatingAppIds()) {
-          const progress = await steam.getDownloadProgress(appId);
-          // Whole percents: a key is not redrawn for less.
-          const shown = progress === null ? null : Math.round(progress * 100) / 100;
-          if (shown !== null && shown !== this.downloadProgress.get(appId)) {
-            this.downloadProgress.set(appId, shown);
-            changed = true;
-          }
+        if (frame++ % DOWNLOAD_PROGRESS_EVERY_FRAMES === 0) {
+          await this.readDownloadProgress(steam);
         }
-        if (changed) await this.showIcons(steam);
+        this.wavePhase = (this.wavePhase + 1) % WAVE_FRAMES;
+
+        const updating = this.visibleAppIds("updating");
+        if (updating.length === 0) {
+          this.followDownloads(); // stops the timer
+          return;
+        }
+
+        await Promise.all(
+          [...this.actions].map(async (action) => {
+            const appId = this.keyApps.get(action.id);
+            if (action.isKey() && appId && updating.includes(appId)) {
+              await this.showIcon(action, steam, appId);
+            }
+          }),
+        );
       } catch (error) {
-        streamDeck.logger.error(`[App] Failed to read download progress: ${error}`);
+        streamDeck.logger.error(`[App] Failed to animate a download: ${error}`);
       } finally {
         busy = false;
       }
-    }, DOWNLOAD_PROGRESS_INTERVAL_MS);
+    }, DOWNLOAD_FRAME_INTERVAL_MS);
   }
 
   private clearLaunching(): void {
@@ -293,12 +332,15 @@ export class App extends SingletonAction<Settings> {
 
     const payload = ev.payload.settings;
     if (!payload.id) return;
+    this.keyApps.set(ev.action.id, payload.id);
 
     try {
       const steam = await tryGetSteam();
       if (!steam) return;
 
+      await this.readDownloadProgress(steam);
       await this.showIcon(ev.action, steam, payload.id);
+      this.followDownloads();
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to restore app icon: ${error}`);
     }
@@ -306,6 +348,8 @@ export class App extends SingletonAction<Settings> {
 
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
     this.shownImages.delete(ev.action.id);
+    this.keyApps.delete(ev.action.id);
+    this.followDownloads();
 
     const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
     if (remaining.length === 0) {
@@ -316,6 +360,7 @@ export class App extends SingletonAction<Settings> {
   override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<Settings>): Promise<void> {
     const payload = ev.payload.settings;
     if (!payload.id || !ev.action.isKey()) return;
+    this.keyApps.set(ev.action.id, payload.id);
 
     try {
       const steam = await tryGetSteam();
@@ -327,7 +372,9 @@ export class App extends SingletonAction<Settings> {
         await ev.action.setSettings({ ...payload, name: steamApp.name });
       }
 
+      await this.readDownloadProgress(steam);
       await this.showIcon(ev.action, steam, payload.id);
+      this.followDownloads();
     } catch (error) {
       streamDeck.logger.error(`[App] Failed to apply settings: ${error}`);
     }
@@ -348,8 +395,11 @@ export class App extends SingletonAction<Settings> {
       this.clearLaunching();
     }
 
-    this.updateStates = await steam.getUpdateStates();
+    const { states, depotChunks } = await steam.getUpdateStates();
+    this.updateStates = states;
+    this.depotChunks = depotChunks;
     this.downloadProgress.clear();
+    await this.readDownloadProgress(steam);
     this.followDownloads();
 
     await this.showIcons(steam);

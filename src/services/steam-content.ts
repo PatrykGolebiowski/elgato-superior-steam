@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import path from "path";
 
 /**
  * What Steam is doing about an app's update (or first download):
@@ -62,28 +63,107 @@ export function updateStateFromFlags(stateFlags: number): AppUpdateState {
   return "none";
 }
 
-/**
- * How far a download is, from 0 to 1, according to an app manifest's
- * `BytesDownloaded` / `BytesToDownload`; `null` when the manifest does not say.
- */
-export function parseDownloadProgress(manifest: string): number | null {
-  const total = Number(/"BytesToDownload"\s+"(\d+)"/.exec(manifest)?.[1]);
-  const done = Number(/"BytesDownloaded"\s+"(\d+)"/.exec(manifest)?.[1]);
-  if (!Number.isFinite(total) || !Number.isFinite(done) || total <= 0) return null;
+const depotChunksPattern = /\bDownloading (\d+) chunks for depot (\d+)\b/;
 
-  return Math.min(1, Math.max(0, done / total));
+/**
+ * Parse the line Steam logs when it starts downloading a depot (a part of an app), e.g.
+ *
+ *   [2026-12-04 19:39:54] Downloading 65521 chunks for depot 1091501 (3524634124112875626)
+ */
+export function parseDepotChunksLine(line: string): { depotId: string; chunks: number } | null {
+  const match = depotChunksPattern.exec(line);
+  return match ? { depotId: match[2], chunks: Number(match[1]) } : null;
+}
+
+// While it downloads an app, Steam keeps one `state_<app>_<depot>.patch` file per
+// depot in `steamapps/downloading`: a 24-byte header ("MO42", 4 bytes, the manifest
+// ID, then the depot's size in bytes) followed by one 24-byte record per chunk it
+// has finished. The manifest's own `BytesDownloaded` is not written meanwhile.
+const DEPOT_STATE_MAGIC = "MO42";
+const DEPOT_STATE_HEADER_BYTES = 24;
+const DEPOT_STATE_RECORD_BYTES = 24;
+// Steam cuts depots into chunks of at most 1 MiB; used when the real count is unknown.
+const MAX_CHUNK_BYTES = 1024 * 1024;
+
+/**
+ * What a depot's download state file says: the depot's size and how many of its
+ * chunks are done. `null` when the header is not the expected one.
+ */
+export function parseDepotState(header: Uint8Array, fileSize: number): { bytes: number; chunksDone: number } | null {
+  if (header.length < DEPOT_STATE_HEADER_BYTES) return null;
+
+  const buffer = Buffer.from(header.buffer, header.byteOffset, header.byteLength);
+  if (buffer.toString("latin1", 0, 4) !== DEPOT_STATE_MAGIC) return null;
+
+  return {
+    bytes: Number(buffer.readBigUInt64LE(16)),
+    chunksDone: Math.max(0, Math.floor((fileSize - DEPOT_STATE_HEADER_BYTES) / DEPOT_STATE_RECORD_BYTES)),
+  };
+}
+
+/**
+ * How far the download of an app is, from 0 to 1, from the depot state files in a
+ * library's `downloading` folder. `depotChunks` holds the chunk count Steam logged
+ * per depot; a depot without one is estimated from its size. `null` when Steam
+ * keeps no download state for the app there.
+ */
+export async function readDownloadProgress(
+  downloadingDir: string,
+  appId: string,
+  depotChunks: ReadonlyMap<string, number>,
+): Promise<number | null> {
+  const pattern = new RegExp(`^state_${appId}_(\\d+)\\.patch$`);
+
+  let names: string[];
+  try {
+    names = await fs.readdir(downloadingDir);
+  } catch {
+    return null; // nothing was ever downloaded to this library
+  }
+
+  let totalBytes = 0;
+  let doneBytes = 0;
+
+  for (const name of names) {
+    const depotId = pattern.exec(name)?.[1];
+    if (!depotId) continue;
+
+    try {
+      const handle = await fs.open(path.join(downloadingDir, name), "r");
+      let state: ReturnType<typeof parseDepotState>;
+      try {
+        const header = Buffer.alloc(DEPOT_STATE_HEADER_BYTES);
+        const { bytesRead } = await handle.read(header, 0, header.length, 0);
+        state = parseDepotState(header.subarray(0, bytesRead), (await handle.stat()).size);
+      } finally {
+        await handle.close();
+      }
+      if (!state || state.bytes <= 0) continue;
+
+      const chunks = depotChunks.get(depotId) ?? Math.ceil(state.bytes / MAX_CHUNK_BYTES);
+      totalBytes += state.bytes;
+      doneBytes += state.bytes * Math.min(1, state.chunksDone / Math.max(1, chunks));
+    } catch {
+      // Steam is replacing the file right now - leave this depot out this time
+    }
+  }
+
+  return totalBytes > 0 ? doneBytes / totalBytes : null;
 }
 
 // Steam logs every state change, so the recent ones are near the end.
 const TAIL_BYTES = 256 * 1024;
 
 /**
- * The last update state Steam logged for each app in the recent part of its
- * content log. Apps without a recent entry are missing from the result.
- * Resolves to an empty map when the log cannot be read.
+ * What the recent part of Steam's content log says: the last update state of each
+ * app and the chunk count of each depot it started downloading. Apps and depots
+ * without a recent entry are missing. Both are empty when the log cannot be read.
  */
-export async function readUpdateStates(file: string): Promise<Map<string, AppUpdateState>> {
+export async function readContentLog(
+  file: string,
+): Promise<{ states: Map<string, AppUpdateState>; depotChunks: Map<string, number> }> {
   const states = new Map<string, AppUpdateState>();
+  const depotChunks = new Map<string, number>();
 
   try {
     const handle = await fs.open(file, "r");
@@ -101,10 +181,13 @@ export async function readUpdateStates(file: string): Promise<Map<string, AppUpd
     for (const line of text.split(/\r?\n/)) {
       const change = parseContentLogLine(line);
       if (change) states.set(change.appId, change.state);
+
+      const depot = parseDepotChunksLine(line);
+      if (depot) depotChunks.set(depot.depotId, depot.chunks);
     }
   } catch {
     // no log (yet), or unreadable right now
   }
 
-  return states;
+  return { states, depotChunks };
 }

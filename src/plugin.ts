@@ -4,7 +4,7 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
-import { AppUpdateState, parseContentLogLine } from "./services/steam-content";
+import { AppUpdateState, parseContentLogLine, parseDepotChunksLine } from "./services/steam-content";
 import { LogFollower, SteamLogWatcher } from "./services/steam-log";
 import {
   getSteamRunning,
@@ -81,13 +81,17 @@ function watchContentLog(file: string): void {
   contentLogFollower = new LogFollower(file, (lines) => {
     // An update logs many state changes at once; only the last one per app matters.
     const changes = new Map<string, AppUpdateState>();
+    const depotChunks = new Map<string, number>();
     for (const line of lines) {
       const change = parseContentLogLine(line);
       if (change) changes.set(change.appId, change.state);
+
+      const depot = parseDepotChunksLine(line);
+      if (depot) depotChunks.set(depot.depotId, depot.chunks);
     }
 
-    if (changes.size > 0) {
-      void appAction.updateStatesChanged(changes);
+    if (changes.size > 0 || depotChunks.size > 0) {
+      void appAction.updateStatesChanged(changes, depotChunks);
     }
   });
   contentLogFollower.start();
