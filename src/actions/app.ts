@@ -27,7 +27,9 @@ type Settings = {
 const FALLBACK_POLL_INTERVAL_MS = 30000;
 
 // How long a launched app is shown as running before Steam has confirmed it.
-const LAUNCH_CONFIRM_TIMEOUT_MS = 30000;
+// Steam needs about three seconds to start a game; if the game shows up later
+// than this, the keys simply follow Steam's report then.
+const LAUNCH_CONFIRM_TIMEOUT_MS = 10000;
 
 /**
  * Launch an installed Steam app, or open one of its Steam pages.
@@ -123,10 +125,24 @@ export class App extends SingletonAction<Settings> {
   }
 
   /**
-   * Steam reported an app starting or stopping: read which one is running now
-   * and update the keys if that changed.
+   * Steam reported apps starting or stopping.
    */
-  async checkRunningApp(): Promise<void> {
+  async appsChanged(stoppedAppIds: string[]): Promise<void> {
+    // The app launched from a key is already gone again (crashed, closed at once):
+    // do not keep showing it as running until the timeout.
+    const launchEnded = this.launchingAppId !== null && stoppedAppIds.includes(this.launchingAppId);
+    if (launchEnded) {
+      this.clearLaunching();
+    }
+
+    await this.checkRunningApp(launchEnded);
+  }
+
+  /**
+   * Read which app Steam is running now and update the keys if that changed
+   * (or anyway, when `force` is set).
+   */
+  async checkRunningApp(force = false): Promise<void> {
     // Nothing to check while Steam is off; launch/terminate events handle that.
     if (!getSteamRunning() || [...this.actions].length === 0) return;
 
@@ -135,7 +151,7 @@ export class App extends SingletonAction<Settings> {
       if (!steam) return;
 
       const runningAppId = await steam.getRunningAppId();
-      if (runningAppId === this.runningAppId) return;
+      if (runningAppId === this.runningAppId && !force) return;
 
       this.runningAppId = runningAppId;
       if (runningAppId !== 0) {
