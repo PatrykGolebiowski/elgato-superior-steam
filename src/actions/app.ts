@@ -23,7 +23,8 @@ type Settings = {
   actionMode?: ActionMode;
 };
 
-const POLL_INTERVAL_MS = 3000;
+// Changes arrive through Steam's log (see `checkRunningApp`); this only catches a missed one.
+const FALLBACK_POLL_INTERVAL_MS = 30000;
 
 /**
  * Launch an installed Steam app, or open one of its Steam pages.
@@ -77,9 +78,27 @@ export class App extends SingletonAction<Settings> {
   }
 
   /**
-   * Steam does not notify us when an app starts or stops, so poll the
-   * running app while at least one key is visible.
+   * Steam reported an app starting or stopping: read which one is running now
+   * and update the keys if that changed.
    */
+  async checkRunningApp(): Promise<void> {
+    // Nothing to check while Steam is off; launch/terminate events handle that.
+    if (!getSteamRunning() || [...this.actions].length === 0) return;
+
+    try {
+      const steam = await tryGetSteam();
+      if (!steam) return;
+
+      const runningAppId = await steam.getRunningAppId();
+      if (runningAppId === this.runningAppId) return;
+
+      this.runningAppId = runningAppId;
+      await this.showIcons(steam);
+    } catch (error) {
+      streamDeck.logger.error(`[App] Failed to check the running app: ${error}`);
+    }
+  }
+
   private startPolling(): void {
     if (this.pollTimer) return;
 
@@ -87,23 +106,11 @@ export class App extends SingletonAction<Settings> {
       if (this.polling) return;
       this.polling = true;
       try {
-        // Nothing to check while Steam is off; launch/terminate events handle that.
-        if (!getSteamRunning()) return;
-
-        const steam = await tryGetSteam();
-        if (!steam) return;
-
-        const runningAppId = await steam.getRunningAppId();
-        if (runningAppId === this.runningAppId) return;
-
-        this.runningAppId = runningAppId;
-        await this.showIcons(steam);
-      } catch (error) {
-        streamDeck.logger.error(`[App] Polling failed: ${error}`);
+        await this.checkRunningApp();
       } finally {
         this.polling = false;
       }
-    }, POLL_INTERVAL_MS);
+    }, FALLBACK_POLL_INTERVAL_MS);
   }
 
   private stopPolling(): void {
