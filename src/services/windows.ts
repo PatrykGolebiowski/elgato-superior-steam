@@ -101,3 +101,42 @@ export async function isProcessRunning(imageName: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Parse the window titles out of `tasklist /V /FO CSV /NH` output.
+ * The title is the last (9th) column; processes without a window report a localized "N/A".
+ */
+export function parseWindowTitles(stdout: string): string[] {
+  const titles: string[] = [];
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('"') || !line.endsWith('"')) continue;
+
+    const fields = line.slice(1, -1).split('","');
+    if (fields.length < 9) continue;
+
+    // A title may itself contain `","`, so everything from the 9th column on belongs to it.
+    titles.push(fields.slice(8).join('","'));
+  }
+
+  return titles;
+}
+
+/**
+ * Window titles of the processes matching an image name. A trailing `*` wildcard is allowed, e.g. `steam*`.
+ */
+export async function getWindowTitles(imageName: string): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync(
+      tasklistExe,
+      ["/V", "/FI", `IMAGENAME eq ${imageName}`, "/NH", "/FO", "CSV"],
+      {
+        windowsHide: true,
+      },
+    );
+    return parseWindowTitles(stdout);
+  } catch {
+    return [];
+  }
+}
