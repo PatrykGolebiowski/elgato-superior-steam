@@ -138,6 +138,31 @@ it("goes straight from one animated avatar to the next", async () => {
   action.onWillDisappear({ action: key } as never);
 }, 15000);
 
+it("shows a new avatar and its animation together when Steam names the animation first", async () => {
+  const key = addKey();
+  profile = "knight";
+  equipped = "knight";
+  await clientNotes("knight", "2026-12-04T10:00:00Z");
+
+  const action = new LaunchAccount();
+  await action.onWillAppear({ action: key, payload: { settings } } as never);
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("knight moving"), 5000);
+
+  // Something else makes Steam's client write its config, so the items are looked at early.
+  shown = [];
+  equipped = "beach";
+  await clientNotes("knight", "2026-12-04T10:01:00Z");
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  await clientNotes("beach", "2026-12-04T10:02:00Z");
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("beach moving"), 3000);
+
+  if (shown[0] === "knight moving") shown.shift();
+  expect(shown).toEqual(["beach", "beach moving"]);
+
+  keys.length = 0;
+  action.onWillDisappear({ action: key } as never);
+}, 15000);
+
 it("soon shows a profile item changed on its own", async () => {
   const key = addKey();
   profile = "knight";
@@ -149,7 +174,8 @@ it("soon shows a profile item changed on its own", async () => {
   await vi.waitFor(() => expect(shown.at(-1)).toBe("knight moving"), 5000);
 
   equipped = "beach";
-  await vi.waitFor(() => expect(shown.at(-1)).toBe("beach moving"), 5000);
+  await clientNotes("knight", "2026-12-04T10:01:00Z"); // written, though the avatar is the same
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("beach moving"), 4000);
 
   keys.length = 0;
   action.onWillDisappear({ action: key } as never);

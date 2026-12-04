@@ -78,15 +78,10 @@ export class AvatarTracker {
   }
 
   /**
-   * The account last used on this PC, of those checked: the one whose config
-   * Steam's client wrote most recently.
+   * When Steam's client last wrote the account's config, as of the last `checkClient`.
    */
-  lastUsedAccount(): string | undefined {
-    let last: [string, number] | undefined;
-    for (const entry of this.configModified) {
-      if (!last || entry[1] > last[1]) last = entry;
-    }
-    return last?.[0];
+  clientWroteAt(steamId64: string): number | undefined {
+    return this.configModified.get(steamId64);
   }
 
   /**
