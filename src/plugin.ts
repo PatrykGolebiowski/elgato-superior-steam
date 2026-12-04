@@ -4,7 +4,14 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
-import { resetSteam, setSteamRunning, syncGlobalSettings, tryGetSteam } from "./services/steam-singleton";
+import {
+  getSteamRunning,
+  resetSteam,
+  setSteamRunning,
+  syncGlobalSettings,
+  tryGetSteam,
+} from "./services/steam-singleton";
+import { isProcessRunning } from "./services/windows";
 
 streamDeck.logger.setLevel("info");
 
@@ -33,7 +40,12 @@ async function refreshAllIcons(steamRunning: boolean): Promise<void> {
   ]);
 }
 
+// Every `steam://` link starts a short-lived steam.exe that hands the request to the
+// running client and exits, so Stream Deck reports a launch and a termination for it.
+// Neither says anything about the client itself and both are ignored.
 streamDeck.system.onApplicationDidLaunch(async () => {
+  if (getSteamRunning()) return;
+
   streamDeck.logger.info("Steam launched");
   try {
     // Re-read registry, library and users - they may have changed while Steam was closed.
@@ -46,8 +58,10 @@ streamDeck.system.onApplicationDidLaunch(async () => {
 });
 
 streamDeck.system.onApplicationDidTerminate(async () => {
-  streamDeck.logger.info("Steam terminated");
   try {
+    if (await isProcessRunning("steam.exe")) return;
+
+    streamDeck.logger.info("Steam terminated");
     setSteamRunning(false);
     await refreshAllIcons(false);
   } catch (error) {
