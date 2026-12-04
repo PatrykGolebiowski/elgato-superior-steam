@@ -12,7 +12,13 @@ import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
-import { FramedAvatar, getAvatarFrame, getProfileAvatar, renderFramedAvatar } from "../services/steam-profile";
+import {
+  EquippedItems,
+  FramedAvatar,
+  getEquippedItems,
+  getProfileAvatar,
+  renderFramedAvatar,
+} from "../services/steam-profile";
 
 /** How the avatar frame the account has equipped on Steam is shown on the key. */
 type AvatarFrameMode = "none" | "static" | "animated";
@@ -47,10 +53,10 @@ export class LaunchAccount extends SingletonAction<Settings> {
   private renders = new Map<string, number>();
 
   /** Avatars drawn with their frame, per account and kind, so they are drawn once and shared between keys. */
-  private framedAvatars = new Map<string, { avatar: string; frame: ArrayBuffer; rendered: Promise<FramedAvatar> }>();
+  private framedAvatars = new Map<string, { avatar: string; items: EquippedItems; rendered: Promise<FramedAvatar> }>();
 
-  /** The avatar frame last used for each account's keys (`null` = none), to notice a change. */
-  private shownFrames = new Map<string, ArrayBuffer | null>();
+  /** The profile items last used for each account's keys, to notice a change. */
+  private shownItems = new Map<string, EquippedItems>();
 
   /** The avatar on each account's Steam profile, once known; newer than Steam's cached copy. */
   private profileAvatars = new Map<string, string>();
@@ -116,9 +122,9 @@ export class LaunchAccount extends SingletonAction<Settings> {
 
     let framesChanged = false;
     if (checkFrames) {
-      for (const [steamId64, shown] of this.shownFrames) {
-        const frame = await getAvatarFrame(steamId64, { recheck: avatarsChanged });
-        if (frame !== shown) framesChanged = true;
+      for (const [steamId64, shown] of this.shownItems) {
+        const items = await getEquippedItems(steamId64, { recheck: avatarsChanged });
+        if (items.frame !== shown.frame || items.animatedAvatar !== shown.animatedAvatar) framesChanged = true;
       }
     }
 
@@ -137,18 +143,27 @@ export class LaunchAccount extends SingletonAction<Settings> {
   }
 
   /**
-   * The avatar with its avatar frame drawn around it: one image, or the whole animation.
+   * The avatar with its avatar frame drawn around it: one image, or the whole
+   * animation (of the frame, and of the avatar when the account has an animated one).
    */
-  private getFramedAvatar(user: SteamUser, framePng: ArrayBuffer, animated: boolean): Promise<FramedAvatar> {
+  private getFramedAvatar(user: SteamUser, items: EquippedItems, animated: boolean): Promise<FramedAvatar> {
     const cacheKey = `${user.steamId64}:${animated ? "animated" : "static"}`;
     const cached = this.framedAvatars.get(cacheKey);
-    if (cached && cached.avatar === user.avatarBase64 && cached.frame === framePng) {
+    if (
+      cached &&
+      cached.avatar === user.avatarBase64 &&
+      cached.items.frame === items.frame &&
+      cached.items.animatedAvatar === items.animatedAvatar
+    ) {
       return cached.rendered;
     }
 
     const avatarPng = Buffer.from(user.avatarBase64.slice(user.avatarBase64.indexOf(",") + 1), "base64");
-    const rendered = renderFramedAvatar(avatarPng, framePng, { animated });
-    this.framedAvatars.set(cacheKey, { avatar: user.avatarBase64, frame: framePng, rendered });
+    const rendered = renderFramedAvatar(avatarPng, items.frame, {
+      animated,
+      animatedAvatarGif: items.animatedAvatar,
+    });
+    this.framedAvatars.set(cacheKey, { avatar: user.avatarBase64, items, rendered });
 
     // Do not keep a failure: the next render tries again.
     rendered.catch(() => this.framedAvatars.delete(cacheKey));
@@ -182,26 +197,29 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const plainAvatar = steamRunning ? user.avatarBase64 : compositeAppIcon(user.avatarBase64, { grayscale: true });
     const mode = settings.avatarFrame ?? DEFAULT_AVATAR_FRAME_MODE;
     if (mode === "none") {
-      this.shownFrames.delete(user.steamId64);
+      this.shownItems.delete(user.steamId64);
       await key.setImage(plainAvatar);
       return;
     }
 
-    // The frame may have to be downloaded and drawn first; show the avatar meanwhile.
+    // The profile items may have to be downloaded and drawn first; show the avatar meanwhile.
     await key.setImage(plainAvatar);
-    const framePng = await getAvatarFrame(user.steamId64);
-    this.shownFrames.set(user.steamId64, framePng);
-    if (!framePng || this.renders.get(key.id) !== render) return;
+    const items = await getEquippedItems(user.steamId64);
+    this.shownItems.set(user.steamId64, items);
+    if (this.renders.get(key.id) !== render) return;
 
-    // Show the first image at once; drawing a whole animation takes a moment.
-    const still = await this.getFramedAvatar(user, framePng, false);
-    if (this.renders.get(key.id) !== render || still.images.length === 0) return;
-    await key.setImage(steamRunning ? still.images[0] : compositeAppIcon(still.images[0], { grayscale: true }));
+    // Show a still image at once; drawing a whole animation takes a moment.
+    if (items.frame) {
+      const still = await this.getFramedAvatar(user, items, false);
+      if (this.renders.get(key.id) !== render || still.images.length === 0) return;
+      await key.setImage(steamRunning ? still.images[0] : compositeAppIcon(still.images[0], { grayscale: true }));
+    }
 
     // Grayed out (Steam is off) keys stand still.
     if (mode !== "animated" || !steamRunning) return;
+    if (!items.frame && !items.animatedAvatar) return;
 
-    const { images, frameDelayMs } = await this.getFramedAvatar(user, framePng, true);
+    const { images, frameDelayMs } = await this.getFramedAvatar(user, items, true);
     if (this.renders.get(key.id) !== render || images.length < 2 || frameDelayMs <= 0) return;
 
     const animation: Animation = {
@@ -244,7 +262,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
     if (remaining.length === 0) {
       this.stopSync();
-      this.shownFrames.clear();
+      this.shownItems.clear();
     }
   }
 
