@@ -4,6 +4,7 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { SteamCMD } from "./services/steam-cmd";
+import { SteamLogWatcher } from "./services/steam-log";
 import {
   getSteamRunning,
   resetSteam,
@@ -43,6 +44,30 @@ async function refreshAllIcons(steamRunning: boolean): Promise<void> {
 // Every `steam://` link starts a short-lived steam.exe that hands the request to the
 // running client and exits, so Stream Deck reports a launch and a termination for it.
 // Neither says anything about the client itself and both are ignored.
+// Steam's registry value for the running app can trail its log by a moment.
+const RUNNING_APP_RECHECK_MS = 1000;
+
+let logWatcher: SteamLogWatcher | null = null;
+
+/**
+ * Follow Steam's process log, so keys react to an app starting/stopping and to
+ * Big Picture as soon as Steam reports it, instead of checking over and over.
+ */
+function watchSteamLog(file: string): void {
+  logWatcher?.stop();
+
+  logWatcher = new SteamLogWatcher(file, (event) => {
+    if (event.type === "uiMode") {
+      void bigPictureAction.setBigPicture(event.bigPicture);
+      return;
+    }
+
+    void appAction.checkRunningApp();
+    setTimeout(() => void appAction.checkRunningApp(), RUNNING_APP_RECHECK_MS);
+  });
+  logWatcher.start();
+}
+
 streamDeck.system.onApplicationDidLaunch(async () => {
   if (getSteamRunning()) return;
 
@@ -84,6 +109,10 @@ streamDeck
 
     const steam = await tryGetSteam();
     const steamRunning = steam ? await steam.isSteamRunning() : false;
+
+    if (steam) {
+      watchSteamLog(steam.getProcessLogPath());
+    }
 
     setSteamRunning(steamRunning);
     await refreshAllIcons(steamRunning);

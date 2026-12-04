@@ -10,7 +10,9 @@ import type { JsonObject } from "@elgato/utils";
 import { getSteam, getSteamRunning, tryGetSteam } from "../services/steam-singleton";
 
 const DISABLED_IMAGE = "imgs/actions/steam/big_screen_disabled.svg";
-const POLL_INTERVAL_MS = 5000;
+
+// Changes arrive through Steam's log (see `setBigPicture`); this only catches a missed one.
+const FALLBACK_POLL_INTERVAL_MS = 30000;
 
 /**
  * Enable/disable steam's Big Picture mode.
@@ -19,8 +21,9 @@ const POLL_INTERVAL_MS = 5000;
 export class BigPicture extends SingletonAction {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
+  private bigPicture = false;
 
-  /** What each key currently shows, so an unchanged key is not redrawn on every poll. */
+  /** What each key currently shows, so an unchanged key is not redrawn. */
   private shown = new Map<string, "disabled" | "off" | "on">();
 
   private get keys(): KeyAction<JsonObject>[] {
@@ -28,10 +31,10 @@ export class BigPicture extends SingletonAction {
   }
 
   /**
-   * Show the given state on a key: grayed out when Steam is off, otherwise on/off.
+   * Show the current state on a key: grayed out when Steam is off, otherwise on/off.
    */
-  private async show(key: KeyAction<JsonObject>, steamRunning: boolean, bigPicture: boolean): Promise<void> {
-    const next = !steamRunning ? "disabled" : bigPicture ? "on" : "off";
+  private async show(key: KeyAction<JsonObject>, steamRunning: boolean): Promise<void> {
+    const next = !steamRunning ? "disabled" : this.bigPicture ? "on" : "off";
     const previous = this.shown.get(key.id);
     if (previous === next) return;
 
@@ -50,30 +53,40 @@ export class BigPicture extends SingletonAction {
     await key.setState(next === "on" ? 1 : 0);
   }
 
+  private async showAll(steamRunning: boolean): Promise<void> {
+    try {
+      await Promise.all(this.keys.map((key) => this.show(key, steamRunning)));
+    } catch (error) {
+      streamDeck.logger.error(`[BigPicture] Failed to update keys: ${error}`);
+    }
+  }
+
   /**
-   * Update all visible keys to reflect whether Steam and Big Picture are running.
+   * Steam reported that Big Picture was opened or closed.
+   */
+  async setBigPicture(bigPicture: boolean): Promise<void> {
+    this.bigPicture = bigPicture;
+    await this.showAll(getSteamRunning());
+  }
+
+  /**
+   * Look for the Big Picture window and update all visible keys.
    */
   async refresh(steamRunning: boolean): Promise<void> {
-    const keys = this.keys;
-    if (keys.length === 0) return;
-
     try {
       let bigPicture = false;
       if (steamRunning) {
         const steam = await tryGetSteam();
         bigPicture = steam ? await steam.isBigPictureRunning() : false;
       }
-
-      await Promise.all(keys.map((key) => this.show(key, steamRunning, bigPicture)));
+      this.bigPicture = bigPicture;
     } catch (error) {
-      streamDeck.logger.error(`[BigPicture] Failed to refresh state: ${error}`);
+      streamDeck.logger.error(`[BigPicture] Failed to read state: ${error}`);
     }
+
+    await this.showAll(steamRunning);
   }
 
-  /**
-   * Steam does not notify us when Big Picture is closed from within Steam,
-   * so poll while at least one key is visible.
-   */
   private startPolling(): void {
     if (this.pollTimer) return;
 
@@ -85,12 +98,10 @@ export class BigPicture extends SingletonAction {
         if (getSteamRunning()) {
           await this.refresh(true);
         }
-      } catch (error) {
-        streamDeck.logger.error(`[BigPicture] Polling failed: ${error}`);
       } finally {
         this.polling = false;
       }
-    }, POLL_INTERVAL_MS);
+    }, FALLBACK_POLL_INTERVAL_MS);
   }
 
   private stopPolling(): void {
@@ -109,9 +120,9 @@ export class BigPicture extends SingletonAction {
     this.shown.delete(ev.action.id);
 
     try {
-      await this.refresh(getSteamRunning());
+      await this.show(ev.action, getSteamRunning());
     } catch (error) {
-      streamDeck.logger.error(`[BigPicture] Failed to read state: ${error}`);
+      streamDeck.logger.error(`[BigPicture] Failed to show state: ${error}`);
     }
   }
 
@@ -129,17 +140,13 @@ export class BigPicture extends SingletonAction {
 
     try {
       const steam = await getSteam();
-      const isBigPicture = await steam.isBigPictureRunning();
 
-      // Every key of this action shows the same thing, so update them together.
-      let bigPicture = false;
-      if (!isBigPicture) {
-        bigPicture = await steam.launchBigPicture();
-      } else {
+      // The keys follow once Steam reports the change, which takes a moment.
+      if (this.bigPicture) {
         await steam.exitBigPicture();
+      } else {
+        await steam.launchBigPicture();
       }
-
-      await Promise.all(this.keys.map((key) => this.show(key, true, bigPicture)));
     } catch (error) {
       streamDeck.logger.error(`[BigPicture] Failed to toggle Big Picture: ${error}`);
       await ev.action.showAlert();

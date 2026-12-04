@@ -290,7 +290,6 @@ class SteamLibrary {
 class SteamProtocol {
   private static readonly debugPrefix = "[SteamProtocol]";
   private static readonly exitTimeoutMs = 20000;
-  private static readonly bigPictureTimeoutMs = 5000;
   private steamExe: string;
 
   // Init
@@ -334,21 +333,9 @@ class SteamProtocol {
   }
 
   // Big Picture
-  async launchBigPicture(): Promise<boolean> {
+  async launchBigPicture(): Promise<void> {
     streamDeck.logger.debug(`${SteamProtocol.debugPrefix} Launching Big Picture mode...`);
     await open("steam://open/bigpicture");
-
-    // Wait and verify launch (the window can take a few seconds to appear)
-    const startTime = Date.now();
-    while (Date.now() - startTime < SteamProtocol.bigPictureTimeoutMs) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      if (await this.isBigPictureRunning()) {
-        return true;
-      }
-    }
-
-    streamDeck.logger.warn(`${SteamProtocol.debugPrefix} Big Picture launch command sent, but verification failed`);
-    return false;
   }
 
   async exitBigPicture(): Promise<void> {
@@ -527,6 +514,13 @@ export class Steam {
     return this.registry.steamPath;
   }
 
+  /**
+   * Log in which Steam reports apps starting/stopping and Big Picture being toggled.
+   */
+  getProcessLogPath(): string {
+    return path.join(this.registry.steamPath, "logs", "gameprocess_log.txt");
+  }
+
   getSteamExe(): string {
     return this.registry.steamExe;
   }
@@ -576,8 +570,8 @@ export class Steam {
     return this.protocol.isBigPictureRunning();
   }
 
-  async launchBigPicture(): Promise<boolean> {
-    return this.protocol.launchBigPicture();
+  async launchBigPicture(): Promise<void> {
+    await this.protocol.launchBigPicture();
   }
 
   async exitBigPicture(): Promise<void> {
