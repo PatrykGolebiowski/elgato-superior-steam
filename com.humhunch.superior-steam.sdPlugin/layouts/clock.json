@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "com.humhunch.superior-steam.clock",
+  "controller": "Neo",
+  "items": [
+    {
+      "key": "clock",
+      "type": "text",
+      "rect": [6, 6, 220, 38],
+      "alignment": "center",
+      "font": {
+        "size": 32,
+        "weight": 600
+      },
+      "text-overflow": "ellipsis"
+    }
+  ]
+}

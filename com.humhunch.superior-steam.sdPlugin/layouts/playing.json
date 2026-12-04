@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "com.humhunch.superior-steam.playing",
+  "controller": "Neo",
+  "items": [
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "rect": [6, 6, 38, 38]
+    },
+    {
+      "key": "name",
+      "type": "text",
+      "rect": [52, 4, 174, 22],
+      "alignment": "left",
+      "font": {
+        "size": 15,
+        "weight": 600
+      },
+      "text-overflow": "ellipsis"
+    },
+    {
+      "key": "session",
+      "type": "text",
+      "rect": [52, 26, 100, 20],
+      "alignment": "left",
+      "font": {
+        "size": 14,
+        "weight": 400
+      },
+      "text-overflow": "ellipsis",
+      "opacity": 0.8
+    },
+    {
+      "key": "clock",
+      "type": "text",
+      "rect": [156, 26, 70, 20],
+      "alignment": "right",
+      "font": {
+        "size": 16,
+        "weight": 600
+      },
+      "text-overflow": "ellipsis"
+    }
+  ]
+}

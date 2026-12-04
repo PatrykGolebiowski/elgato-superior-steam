@@ -3,6 +3,7 @@ import streamDeck from "@elgato/streamdeck";
 import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
+import { NowPlaying } from "./actions/now-playing";
 import { SteamCMD } from "./services/steam-cmd";
 import { AppUpdateState, parseContentLogLine, parseDepotChunksLine } from "./services/steam-content";
 import { LogFollower, SteamLogWatcher } from "./services/steam-log";
@@ -29,16 +30,19 @@ process.on("uncaughtException", (error) => {
 const appAction = new App();
 const bigPictureAction = new BigPicture();
 const launchAccountAction = new LaunchAccount();
+const nowPlayingAction = new NowPlaying();
 
 streamDeck.actions.registerAction(bigPictureAction);
 streamDeck.actions.registerAction(appAction);
 streamDeck.actions.registerAction(launchAccountAction);
+streamDeck.actions.registerAction(nowPlayingAction);
 
 async function refreshAllIcons(steamRunning: boolean): Promise<void> {
   await Promise.all([
     appAction.refresh(steamRunning),
     bigPictureAction.refresh(steamRunning),
     launchAccountAction.refresh(steamRunning),
+    nowPlayingAction.update(),
   ]);
 }
 
@@ -64,7 +68,11 @@ function watchSteamLog(file: string): void {
     }
 
     void appAction.appsChanged(event.stoppedAppIds);
-    setTimeout(() => void appAction.checkRunningApp(), RUNNING_APP_RECHECK_MS);
+    void nowPlayingAction.update();
+    setTimeout(() => {
+      void appAction.checkRunningApp();
+      void nowPlayingAction.update();
+    }, RUNNING_APP_RECHECK_MS);
   });
   logWatcher.start();
 }
@@ -92,6 +100,7 @@ function watchContentLog(file: string): void {
 
     if (changes.size > 0 || depotChunks.size > 0) {
       void appAction.updateStatesChanged(changes, depotChunks);
+      void nowPlayingAction.update();
     }
   });
   contentLogFollower.start();

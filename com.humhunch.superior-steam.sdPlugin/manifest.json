@@ -48,6 +48,18 @@
           "TitleAlignment": "middle"
         }
       ]
+    },
+    {
+      "Name": "Now playing",
+      "UUID": "com.humhunch.superior-steam.now-playing",
+      "Icon": "imgs/actions/steam/app",
+      "Tooltip": "Show the game being played, the download in progress or the last game.",
+      "Controllers": ["Neo"],
+      "States": [
+        {
+          "Image": "imgs/actions/steam/app"
+        }
+      ]
     }
   ],
   "Category": "Superior Steam",
@@ -57,7 +69,7 @@
   "Icon": "imgs/plugin/marketplace",
   "SDKVersion": 2,
   "Software": {
-    "MinimumVersion": "7.1"
+    "MinimumVersion": "7.6"
   },
   "OS": [
     {
