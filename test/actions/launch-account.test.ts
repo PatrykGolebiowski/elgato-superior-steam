@@ -97,8 +97,9 @@ afterEach(async () => {
   await fs.rm(steam.path, { recursive: true, force: true });
 });
 
-it("goes straight from one animated avatar to the next", async () => {
-  const settings = { accountName: "someone", personaName: "Someone", avatarFrame: "animated" };
+const settings = { accountName: "someone", personaName: "Someone", avatarFrame: "animated" };
+
+function addKey(): unknown {
   const key = {
     id: "key",
     isKey: () => true,
@@ -109,7 +110,11 @@ it("goes straight from one animated avatar to the next", async () => {
     },
   };
   keys.push(key);
+  return key;
+}
 
+it("goes straight from one animated avatar to the next", async () => {
+  const key = addKey();
   profile = "knight";
   equipped = "knight";
   await clientNotes("knight", "2026-12-04T10:00:00Z");
@@ -131,4 +136,29 @@ it("goes straight from one animated avatar to the next", async () => {
 
   keys.length = 0;
   action.onWillDisappear({ action: key } as never);
+}, 15000);
+
+it("leaves no animation behind when its page is left and opened again", async () => {
+  const key = addKey();
+  profile = "knight";
+  equipped = "knight";
+  await clientNotes("knight", "2026-12-04T10:00:00Z");
+
+  const action = new LaunchAccount();
+  await action.onWillAppear({ action: key, payload: { settings } } as never);
+  await vi.waitFor(() => expect(shown.at(-1)).toBe("knight moving"), 5000);
+
+  // Come back twice in a row, the second time while the first is still being drawn.
+  const appear = (): Promise<void> => action.onWillAppear({ action: key, payload: { settings } } as never);
+  const leave = (): void => action.onWillDisappear({ action: key } as never);
+  leave();
+  const first = appear();
+  leave();
+  await Promise.all([first, appear()]);
+
+  leave();
+  await new Promise((resolve) => setTimeout(resolve, 50)); // an image already on its way
+  shown = [];
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(shown).toEqual([]);
 }, 15000);

@@ -135,6 +135,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
     this.outdated.set(steamId64, shown?.animatedAvatar ?? null);
 
     if (!shown) {
+      this.awaitingItems.delete(steamId64);
       await this.refresh(getSteamRunning(), steamId64);
       return; // only the plain avatar is shown
     }
@@ -306,7 +307,8 @@ export class LaunchAccount extends SingletonAction<Settings> {
 
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
     this.stopAnimation(ev.action.id);
-    this.renders.delete(ev.action.id);
+    // Counted on rather than reset: a render still under way must not pass for a newer one.
+    this.renders.set(ev.action.id, (this.renders.get(ev.action.id) ?? 0) + 1);
     this.keyAccounts.delete(ev.action.id);
 
     const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
