@@ -17,8 +17,8 @@ const COMMUNITY_ASSETS_URL = "https://shared.fastly.steamstatic.com/community_as
 const REQUEST_TIMEOUT_MS = 5000;
 // Animated frames are a few megabytes.
 const DOWNLOAD_TIMEOUT_MS = 20000;
-// Do not ask again right away for an account without a frame, or while offline.
-const RETRY_AFTER_MS = 10 * 60 * 1000;
+// How long an answer about the equipped frame is trusted before Steam is asked again.
+const RECHECK_AFTER_MS = 10 * 60 * 1000;
 
 // Stream Deck key icon size
 const ICON_SIZE = 144;
@@ -31,7 +31,7 @@ const MIN_FRAME_DELAY_MS = 33;
 // Upper bound on the images kept in memory per avatar (6 s at 30 fps).
 const MAX_FRAMES = 180;
 
-type CacheEntry = { png: ArrayBuffer | null; fetchedAt: number };
+type CacheEntry = { png: ArrayBuffer | null; imagePath: string | null; fetchedAt: number };
 
 const cache = new Map<string, CacheEntry>();
 const pending = new Map<string, Promise<ArrayBuffer | null>>();
@@ -193,7 +193,14 @@ export async function renderFramedAvatar(
   return { images, frameDelayMs: images.length > 1 ? thinned.frameDelayMs : 0 };
 }
 
-async function fetchAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> {
+/**
+ * Ask Steam which avatar frame an account has equipped and get its image.
+ * The image is not downloaded again when it is the one in `previous`.
+ */
+async function fetchAvatarFrame(
+  steamId64: string,
+  previous: CacheEntry | undefined,
+): Promise<{ png: ArrayBuffer | null; imagePath: string | null }> {
   const itemsResponse = await fetch(`${EQUIPPED_ITEMS_URL}?steamid=${encodeURIComponent(steamId64)}`, {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -203,11 +210,15 @@ async function fetchAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> 
 
   const items = (await itemsResponse.json()) as { response?: { avatar_frame?: { image_small?: string } } };
   const imagePath = items.response?.avatar_frame?.image_small;
-  if (!imagePath) return null; // no frame equipped
+  if (!imagePath) return { png: null, imagePath: null }; // no frame equipped
 
   // The path comes from the network; only accept the shape Steam uses.
   if (!/^items\/\d+\/[0-9a-f]+\.png$/i.test(imagePath)) {
     throw new Error("Unexpected avatar frame path");
+  }
+
+  if (previous?.png && previous.imagePath === imagePath) {
+    return { png: previous.png, imagePath }; // still the same frame
   }
 
   const imageResponse = await fetch(`${COMMUNITY_ASSETS_URL}${imagePath}`, {
@@ -217,32 +228,36 @@ async function fetchAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> 
     throw new Error(`Avatar frame download answered ${imageResponse.status}`);
   }
 
-  return imageResponse.arrayBuffer();
+  return { png: await imageResponse.arrayBuffer(), imagePath };
 }
 
 /**
  * The avatar frame an account has equipped, as the (possibly animated) PNG Steam
  * serves, or `null` when it has none or it cannot be fetched (offline, ...).
- * Results are kept in memory.
+ *
+ * Results are kept in memory; Steam is asked again after a while, or at once
+ * with `recheck`, so a frame changed on Steam is picked up. As long as the
+ * frame is the same, the very same buffer is returned.
  */
-export function getAvatarFrame(steamId64: string): Promise<ArrayBuffer | null> {
+export function getAvatarFrame(steamId64: string, options: { recheck?: boolean } = {}): Promise<ArrayBuffer | null> {
   if (!/^\d+$/.test(steamId64)) return Promise.resolve(null);
 
   const cached = cache.get(steamId64);
-  if (cached && (cached.png || Date.now() - cached.fetchedAt < RETRY_AFTER_MS)) {
+  if (cached && !options.recheck && Date.now() - cached.fetchedAt < RECHECK_AFTER_MS) {
     return Promise.resolve(cached.png);
   }
 
   const running = pending.get(steamId64);
   if (running) return running;
 
-  const request = fetchAvatarFrame(steamId64)
+  const request = fetchAvatarFrame(steamId64, cached)
     .catch((error) => {
       streamDeck.logger.warn(`[SteamProfile] Failed to get the avatar frame: ${error}`);
-      return null;
+      // Offline, ...: keep showing the frame we have.
+      return { png: cached?.png ?? null, imagePath: cached?.imagePath ?? null };
     })
-    .then((png) => {
-      cache.set(steamId64, { png, fetchedAt: Date.now() });
+    .then(({ png, imagePath }) => {
+      cache.set(steamId64, { png, imagePath, fetchedAt: Date.now() });
       pending.delete(steamId64);
       return png;
     });

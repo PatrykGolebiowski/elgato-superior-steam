@@ -27,6 +27,11 @@ const DEFAULT_AVATAR_FRAME_MODE: AvatarFrameMode = "static";
 
 type Animation = { timer: NodeJS.Timeout; busy: boolean; index: number };
 
+// How often Steam's cached avatars are checked for a change (a look at a few files).
+const AVATAR_CHECK_INTERVAL_MS = 5000;
+// Every this many avatar checks, the equipped avatar frames are checked too (asks Steam).
+const FRAME_CHECK_EVERY = 120;
+
 /**
  * Launch Steam with a specific user account.
  */
@@ -39,7 +44,64 @@ export class LaunchAccount extends SingletonAction<Settings> {
   private renders = new Map<string, number>();
 
   /** Avatars drawn with their frame, per account and kind, so they are drawn once and shared between keys. */
-  private framedAvatars = new Map<string, { avatar: string; rendered: Promise<FramedAvatar> }>();
+  private framedAvatars = new Map<string, { avatar: string; frame: ArrayBuffer; rendered: Promise<FramedAvatar> }>();
+
+  /** The avatar frame last used for each account's keys (`null` = none), to notice a change. */
+  private shownFrames = new Map<string, ArrayBuffer | null>();
+
+  private syncTimer: NodeJS.Timeout | null = null;
+  private syncing = false;
+  private syncChecks = 0;
+
+  /**
+   * While account keys are visible, keep them in step with Steam: an avatar or
+   * avatar frame changed there shows up on the keys by itself.
+   */
+  private startSync(): void {
+    if (this.syncTimer) return;
+
+    this.syncTimer = setInterval(async () => {
+      if (this.syncing) return;
+      this.syncing = true;
+      try {
+        await this.sync();
+      } catch (error) {
+        streamDeck.logger.error(`[LaunchAccount] Failed to sync avatars: ${error}`);
+      } finally {
+        this.syncing = false;
+      }
+    }, AVATAR_CHECK_INTERVAL_MS);
+  }
+
+  private stopSync(): void {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  private async sync(): Promise<void> {
+    const steam = await tryGetSteam();
+    if (!steam) return;
+
+    // Steam rewrites its cached avatar when an account changes it. Whoever just
+    // changed their avatar may have changed the frame as well: ask about that too.
+    const avatarsChanged = await steam.refreshUserAvatars();
+    const checkFrames = avatarsChanged || ++this.syncChecks % FRAME_CHECK_EVERY === 0;
+
+    let framesChanged = false;
+    if (checkFrames) {
+      for (const [steamId64, shown] of this.shownFrames) {
+        const frame = await getAvatarFrame(steamId64, { recheck: avatarsChanged });
+        if (frame !== shown) framesChanged = true;
+      }
+    }
+
+    if (avatarsChanged || framesChanged) {
+      streamDeck.logger.info("[LaunchAccount] Avatar changed on Steam, updating keys");
+      await this.refresh(getSteamRunning());
+    }
+  }
 
   private stopAnimation(actionId: string): void {
     const animation = this.animations.get(actionId);
@@ -55,13 +117,13 @@ export class LaunchAccount extends SingletonAction<Settings> {
   private getFramedAvatar(user: SteamUser, framePng: ArrayBuffer, animated: boolean): Promise<FramedAvatar> {
     const cacheKey = `${user.steamId64}:${animated ? "animated" : "static"}`;
     const cached = this.framedAvatars.get(cacheKey);
-    if (cached && cached.avatar === user.avatarBase64) {
+    if (cached && cached.avatar === user.avatarBase64 && cached.frame === framePng) {
       return cached.rendered;
     }
 
     const avatarPng = Buffer.from(user.avatarBase64.slice(user.avatarBase64.indexOf(",") + 1), "base64");
     const rendered = renderFramedAvatar(avatarPng, framePng, { animated });
-    this.framedAvatars.set(cacheKey, { avatar: user.avatarBase64, rendered });
+    this.framedAvatars.set(cacheKey, { avatar: user.avatarBase64, frame: framePng, rendered });
 
     // Do not keep a failure: the next render tries again.
     rendered.catch(() => this.framedAvatars.delete(cacheKey));
@@ -91,6 +153,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
     const plainAvatar = steamRunning ? user.avatarBase64 : compositeAppIcon(user.avatarBase64, { grayscale: true });
     const mode = settings.avatarFrame ?? DEFAULT_AVATAR_FRAME_MODE;
     if (mode === "none") {
+      this.shownFrames.delete(user.steamId64);
       await key.setImage(plainAvatar);
       return;
     }
@@ -98,6 +161,7 @@ export class LaunchAccount extends SingletonAction<Settings> {
     // The frame may have to be downloaded and drawn first; show the avatar meanwhile.
     await key.setImage(plainAvatar);
     const framePng = await getAvatarFrame(user.steamId64);
+    this.shownFrames.set(user.steamId64, framePng);
     if (!framePng || this.renders.get(key.id) !== render) return;
 
     // Show the first image at once; drawing a whole animation takes a moment.
@@ -134,6 +198,8 @@ export class LaunchAccount extends SingletonAction<Settings> {
   override async onWillAppear(ev: WillAppearEvent<Settings>): Promise<void> {
     if (!ev.action.isKey()) return;
 
+    this.startSync();
+
     try {
       await this.render(ev.action, ev.payload.settings, getSteamRunning());
     } catch (error) {
@@ -144,6 +210,12 @@ export class LaunchAccount extends SingletonAction<Settings> {
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
     this.stopAnimation(ev.action.id);
     this.renders.delete(ev.action.id);
+
+    const remaining = [...this.actions].filter((action) => action.isKey() && action.id !== ev.action.id);
+    if (remaining.length === 0) {
+      this.stopSync();
+      this.shownFrames.clear();
+    }
   }
 
   override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<Settings>): Promise<void> {
