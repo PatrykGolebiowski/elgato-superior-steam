@@ -1,52 +1,144 @@
 import streamDeck, {
   action,
+  KeyAction,
   KeyDownEvent,
   SingletonAction,
   DidReceiveSettingsEvent,
   SendToPluginEvent,
   WillAppearEvent,
+  WillDisappearEvent,
 } from "@elgato/streamdeck";
 import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
-import { compositeAppIcon } from "../services/image-compositor";
+import { compositeAppIcon, compositeFramedAvatar } from "../services/image-compositor";
+import { AvatarFrame, getAvatarFrame } from "../services/steam-profile";
+
+/** How the avatar frame the account has equipped on Steam is shown on the key. */
+type AvatarFrameMode = "none" | "static" | "animated";
 
 type Settings = {
   accountName: string;
   personaName: string;
+  avatarFrame?: AvatarFrameMode;
 };
+
+const DEFAULT_AVATAR_FRAME_MODE: AvatarFrameMode = "static";
+
+type Animation = { timer: NodeJS.Timeout; busy: boolean; index: number };
 
 /**
  * Launch Steam with a specific user account.
  */
 @action({ UUID: "com.humhunch.superior-steam.launch-account" })
 export class LaunchAccount extends SingletonAction<Settings> {
-  /**
-   * Avatar image for the key, or `undefined` (= manifest default) when the user has no cached avatar.
-   */
-  private avatarImage(user: SteamUser, steamRunning: boolean): string | undefined {
-    if (!user.avatarBase64) return undefined;
-    if (!steamRunning) {
-      return compositeAppIcon(user.avatarBase64, { grayscale: true });
+  /** Running frame animations, by key. */
+  private animations = new Map<string, Animation>();
+
+  /** Counts renders per key, so a slow one (frame download) does not overwrite a newer one. */
+  private renders = new Map<string, number>();
+
+  /** Avatar + frame composites per account, so they are built once and shared between keys. */
+  private framedAvatars = new Map<string, { avatar: string; images: string[] }>();
+
+  private stopAnimation(actionId: string): void {
+    const animation = this.animations.get(actionId);
+    if (animation) {
+      clearInterval(animation.timer);
+      this.animations.delete(actionId);
     }
-    return user.avatarBase64;
+  }
+
+  /**
+   * The avatar with every (kept) frame of its avatar frame drawn around it.
+   */
+  private getFramedAvatars(user: SteamUser, frame: AvatarFrame): string[] {
+    const cached = this.framedAvatars.get(user.steamId64);
+    if (cached && cached.avatar === user.avatarBase64 && cached.images.length === frame.frames.length) {
+      return cached.images;
+    }
+
+    const images = frame.frames.map((frameImage) => compositeFramedAvatar(user.avatarBase64, frameImage));
+    this.framedAvatars.set(user.steamId64, { avatar: user.avatarBase64, images });
+    return images;
+  }
+
+  /**
+   * Draw the key for the account in its settings.
+   */
+  private async render(key: KeyAction<Settings>, settings: Settings, steamRunning: boolean): Promise<void> {
+    const render = (this.renders.get(key.id) ?? 0) + 1;
+    this.renders.set(key.id, render);
+    this.stopAnimation(key.id);
+
+    if (!settings.accountName) return;
+
+    const steam = await tryGetSteam();
+    const user = steam?.getLoggedInUsers().find((user) => user.accountName === settings.accountName);
+    if (!user) return;
+
+    // No cached avatar: `undefined` restores the image defined in the manifest.
+    if (!user.avatarBase64) {
+      await key.setImage(undefined);
+      return;
+    }
+
+    const plainAvatar = steamRunning ? user.avatarBase64 : compositeAppIcon(user.avatarBase64, { grayscale: true });
+    const mode = settings.avatarFrame ?? DEFAULT_AVATAR_FRAME_MODE;
+    if (mode === "none") {
+      await key.setImage(plainAvatar);
+      return;
+    }
+
+    // The frame may have to be downloaded first; show the avatar meanwhile.
+    await key.setImage(plainAvatar);
+    const frame = await getAvatarFrame(user.steamId64);
+    if (!frame || frame.frames.length === 0 || this.renders.get(key.id) !== render) return;
+
+    // Grayed out (Steam is off) keys stand still.
+    if (!steamRunning) {
+      await key.setImage(compositeFramedAvatar(user.avatarBase64, frame.frames[0], { grayscale: true }));
+      return;
+    }
+
+    const images = this.getFramedAvatars(user, frame);
+    await key.setImage(images[0]);
+
+    if (mode !== "animated" || images.length < 2 || frame.frameDelayMs <= 0) return;
+
+    const animation: Animation = {
+      busy: false,
+      index: 0,
+      timer: setInterval(() => {
+        // Skip a frame rather than queue images up when Stream Deck is slow to take them.
+        if (animation.busy) return;
+        animation.busy = true;
+        animation.index = (animation.index + 1) % images.length;
+
+        key
+          .setImage(images[animation.index])
+          .catch((error) => streamDeck.logger.error(`[LaunchAccount] Failed to animate avatar: ${error}`))
+          .finally(() => {
+            animation.busy = false;
+          });
+      }, frame.frameDelayMs),
+    };
+    this.animations.set(key.id, animation);
   }
 
   override async onWillAppear(ev: WillAppearEvent<Settings>): Promise<void> {
-    const payload = ev.payload.settings;
-    if (!payload.accountName || !ev.action.isKey()) return;
+    if (!ev.action.isKey()) return;
 
-    // Restore the avatar image when action appears
     try {
-      const steam = await tryGetSteam();
-      const user = steam?.getLoggedInUsers().find((user) => user.accountName === payload.accountName);
-
-      if (user) {
-        await ev.action.setImage(this.avatarImage(user, getSteamRunning()));
-      }
+      await this.render(ev.action, ev.payload.settings, getSteamRunning());
     } catch (error) {
       streamDeck.logger.error(`[LaunchAccount] Failed to restore avatar: ${error}`);
     }
+  }
+
+  override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
+    this.stopAnimation(ev.action.id);
+    this.renders.delete(ev.action.id);
   }
 
   override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<Settings>): Promise<void> {
@@ -58,15 +150,11 @@ export class LaunchAccount extends SingletonAction<Settings> {
       const steam = await tryGetSteam();
       const user = steam?.getLoggedInUsers().find((user) => user.accountName === payload.accountName);
 
-      if (user) {
-        // Update persona name if different
-        if (payload.personaName !== user.personaName) {
-          await ev.action.setSettings({ ...payload, personaName: user.personaName });
-        }
-
-        // Set the avatar image
-        await ev.action.setImage(this.avatarImage(user, getSteamRunning()));
+      if (user && payload.personaName !== user.personaName) {
+        await ev.action.setSettings({ ...payload, personaName: user.personaName });
       }
+
+      await this.render(ev.action, payload, getSteamRunning());
     } catch (error) {
       streamDeck.logger.error(`[LaunchAccount] Failed to apply settings: ${error}`);
     }
@@ -76,21 +164,12 @@ export class LaunchAccount extends SingletonAction<Settings> {
    * Refresh all visible LaunchAccount action icons to reflect the current Steam running state.
    */
   async refresh(steamRunning: boolean): Promise<void> {
-    const steam = await tryGetSteam();
-    if (!steam) return;
-
     await Promise.all(
       [...this.actions].map(async (action) => {
         if (!action.isKey()) return;
 
         try {
-          const settings = await action.getSettings();
-          if (!settings.accountName) return;
-
-          const user = steam.getLoggedInUsers().find((u) => u.accountName === settings.accountName);
-          if (user) {
-            await action.setImage(this.avatarImage(user, steamRunning));
-          }
+          await this.render(action, await action.getSettings(), steamRunning);
         } catch (error) {
           streamDeck.logger.error(`[LaunchAccount] Failed to refresh avatar: ${error}`);
         }
