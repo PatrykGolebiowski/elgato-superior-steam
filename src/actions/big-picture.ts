@@ -70,7 +70,7 @@ export class BigPicture extends SingletonAction {
   }
 
   /**
-   * Look for the Big Picture window and update all visible keys.
+   * Read the Big Picture state again and update all visible keys.
    */
   async refresh(steamRunning: boolean): Promise<void> {
     try {
