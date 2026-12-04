@@ -6,6 +6,7 @@ import streamDeck, {
   WillAppearEvent,
   WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonObject } from "@elgato/utils";
 import { getSteam, getSteamRunning, tryGetSteam } from "../services/steam-singleton";
 
 const DISABLED_IMAGE = "imgs/actions/steam/big_screen_disabled.svg";
@@ -19,14 +20,14 @@ export class BigPicture extends SingletonAction {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
 
-  private get keys(): KeyAction[] {
-    return [...this.actions].filter((action): action is KeyAction => action.isKey());
+  private get keys(): KeyAction<JsonObject>[] {
+    return [...this.actions].filter((action): action is KeyAction<JsonObject> => action.isKey());
   }
 
   /**
    * Show the given state on a key: grayed out when Steam is off, otherwise on/off.
    */
-  private async show(key: KeyAction, steamRunning: boolean, bigPicture: boolean): Promise<void> {
+  private async show(key: KeyAction<JsonObject>, steamRunning: boolean, bigPicture: boolean): Promise<void> {
     if (!steamRunning) {
       await key.setState(0);
       await key.setImage(DISABLED_IMAGE);

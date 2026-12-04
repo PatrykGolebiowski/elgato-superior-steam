@@ -13,7 +13,7 @@ Keys are grayed out while Steam is not running.
 ## Requirements
 
 - Windows 10 or later
-- Stream Deck 6.5 or later
+- Stream Deck 7.1 or later
 - Steam installed
 
 ## Development

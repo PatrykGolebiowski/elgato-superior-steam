@@ -2,11 +2,11 @@ import streamDeck, {
   action,
   KeyDownEvent,
   SingletonAction,
-  JsonValue,
   DidReceiveSettingsEvent,
   SendToPluginEvent,
   WillAppearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 import { DataSourcePayload, DataSourceResult } from "../types/sdpi";
 import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
 import { compositeAppIcon } from "../services/image-compositor";
@@ -39,7 +39,7 @@ export class App extends SingletonAction<Settings> {
 
   override async onWillAppear(ev: WillAppearEvent<Settings>): Promise<void> {
     const payload = ev.payload.settings;
-    if (!payload.id) return;
+    if (!payload.id || !ev.action.isKey()) return;
 
     // Restore the app icon when the action appears (with state-based effects)
     try {
@@ -57,7 +57,7 @@ export class App extends SingletonAction<Settings> {
 
   override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<Settings>): Promise<void> {
     const payload = ev.payload.settings;
-    if (!payload.id) return;
+    if (!payload.id || !ev.action.isKey()) return;
 
     try {
       const steam = await tryGetSteam();
@@ -88,6 +88,8 @@ export class App extends SingletonAction<Settings> {
 
     await Promise.all(
       [...this.actions].map(async (action) => {
+        if (!action.isKey()) return;
+
         try {
           const settings = await action.getSettings();
           if (!settings.id) return;
@@ -116,7 +118,7 @@ export class App extends SingletonAction<Settings> {
         }))
         .sort((a, b) => a.label.localeCompare(b.label));
 
-      await streamDeck.ui.current?.sendToPropertyInspector({
+      await streamDeck.ui.sendToPropertyInspector({
         event: "installedApps",
         items,
       } satisfies DataSourcePayload);
