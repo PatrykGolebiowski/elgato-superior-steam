@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    # The plugin is Windows-only and its tests call PowerShell.
+    # The plugin is Windows-only and its tests call reg.exe and tasklist.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

@@ -6,8 +6,7 @@ import * as VDF from "@node-steam/vdf";
 import decodeIco from "decode-ico";
 import UPNG from "upng-js";
 
-import { PowerShell } from "./powershell";
-import { isProcessRunning, readRegistryKey } from "./windows";
+import { getWindowTitles, isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -290,19 +289,17 @@ class SteamProtocol {
   private static readonly debugPrefix = "[SteamProtocol]";
   private static readonly exitTimeoutMs = 20000;
   private static readonly bigPictureTimeoutMs = 5000;
-  private powershell: PowerShell;
   private steamExe: string;
 
   // Init
-  private constructor(powershell: PowerShell, steamExe: string) {
-    this.powershell = powershell;
+  private constructor(steamExe: string) {
     this.steamExe = steamExe;
   }
 
   static async create(steamExe: string): Promise<SteamProtocol> {
     streamDeck.logger.debug(`${SteamProtocol.debugPrefix} Creating instance...`);
 
-    return new SteamProtocol(new PowerShell(), steamExe);
+    return new SteamProtocol(steamExe);
   }
 
   // Steam control
@@ -358,12 +355,9 @@ class SteamProtocol {
   }
 
   async isBigPictureRunning(): Promise<boolean> {
-    const processes = await this.powershell.getProcess({
-      name: "steam*",
-      filter: "$_.MainWindowTitle -like '*big picture*'",
-      properties: ["Name", "ProcessName", "MainWindowTitle"],
-    });
-    return processes.length > 0;
+    // Steam exposes no registry value for Big Picture, so look for its window instead.
+    const titles = await getWindowTitles("steam*");
+    return titles.some((title) => title.toLowerCase().includes("big picture"));
   }
 
   async isSteamRunning(): Promise<boolean> {
