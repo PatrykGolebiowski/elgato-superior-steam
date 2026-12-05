@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseLastPlayed, parseSessionStart, parseTrackedPids } from "../../src/services/steam-play";
+import { parseLastPlayed, parseSessionStart, parseSignIns, parseTrackedPids } from "../../src/services/steam-play";
 
 const start = '[2026-12-04 15:47:51] AppID 632360 adding PID 29864 as a tracked process ""C:\\Games\\Game.exe""';
 const child = "[2026-12-04 15:48:30] AppID 632360 adding PID 23560 as a tracked process";
@@ -51,6 +51,22 @@ describe("parseLastPlayed", () => {
       appId: "730",
       at: new Date(2026, 11, 4, 16, 21, 28),
     });
+  });
+
+  it("only counts what the signed-in account played", () => {
+    const signIn = (time: string, id: number) =>
+      `[2026-12-04 ${time}] [Logged Off, 0, 0] [U:1:${id}] CCMInterface::SetSteamID( [U:1:${id}] )`;
+    const played = (time: string, appId: string) => `[2026-12-04 ${time}] Remove ${appId} from running list`;
+    const apps = new Set(["1", "2", "3"]);
+    const log = [played("09:00:00", "1"), played("11:00:00", "2"), played("13:00:00", "3")].join("\n");
+    const connection = [signIn("10:00:00", 7), signIn("12:00:00", 0), signIn("12:00:01", 8)];
+
+    expect(parseLastPlayed(log, apps, parseSignIns(connection.join("\r\n")))?.appId).toBe("3");
+    connection.push(signIn("14:00:00", 7));
+    expect(parseLastPlayed(log, apps, parseSignIns(connection.join("\r\n")))?.appId).toBe("2");
+    // Played before the connection log begins: by anyone.
+    connection.push(signIn("15:00:00", 9));
+    expect(parseLastPlayed(log, apps, parseSignIns(connection.join("\r\n")))?.appId).toBe("1");
   });
 
   it("is null when none was played", () => {

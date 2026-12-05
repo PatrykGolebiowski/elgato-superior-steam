@@ -64,6 +64,7 @@ function watchSteamLog(file: string): void {
   logWatcher = new SteamLogWatcher(file, (event) => {
     if (event.type === "uiMode") {
       void bigPictureAction.setBigPicture(event.bigPicture);
+      void nowPlayingAction.update(); // also logged once an account has signed in
       return;
     }
 
