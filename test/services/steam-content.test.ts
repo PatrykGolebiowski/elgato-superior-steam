@@ -174,6 +174,19 @@ describe("content log on disk", () => {
     expect([...depotChunks]).toEqual([["21", 500]]);
   });
 
+  it("keeps a depot's chunk count when a paused download goes on", async () => {
+    const start = "[x] AppID 20 update started : download 0/900, store 0/0";
+    const resume = "[x] AppID 20 update started : download 100/900, store 0/0";
+    const chunks = (count: number) => `[x] Downloading ${count} chunks for depot 21 (123)`;
+
+    await fs.writeFile(file, [start, chunks(500), resume, chunks(430), ""].join("\r\n"));
+    expect((await readContentLog(file)).depotChunks.get("21")).toBe(500);
+
+    // A new download (an update, a repair) counts from the start.
+    await fs.appendFile(file, [start, chunks(30), ""].join("\r\n"));
+    expect((await readContentLog(file)).depotChunks.get("21")).toBe(30);
+  });
+
   it("gives nothing without a log", async () => {
     const { states, depotChunks } = await readContentLog(file);
 

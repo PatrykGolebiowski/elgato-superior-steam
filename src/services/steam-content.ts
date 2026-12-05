@@ -63,12 +63,15 @@ export function updateStateFromFlags(stateFlags: number): AppUpdateState {
   return "none";
 }
 
+const updateStartedPattern = /\bupdate started : download (\d+)\//;
 const depotChunksPattern = /\bDownloading (\d+) chunks for depot (\d+)\b/;
 
 /**
  * Parse the line Steam logs when it starts downloading a depot (a part of an app), e.g.
  *
  *   [2026-12-04 19:39:54] Downloading 65521 chunks for depot 1091501 (3524634124112875626)
+ *
+ * When a paused download goes on, these are only the chunks that are left.
  */
 export function parseDepotChunksLine(line: string): { depotId: string; chunks: number } | null {
   const match = depotChunksPattern.exec(line);
@@ -178,12 +181,19 @@ export async function readContentLog(
       await handle.close();
     }
 
+    let resumed = false;
     for (const line of text.split(/\r?\n/)) {
+      const started = updateStartedPattern.exec(line);
+      if (started) resumed = started[1] !== "0";
+
       const change = parseContentLogLine(line);
       if (change) states.set(change.appId, change.state);
 
       const depot = parseDepotChunksLine(line);
-      if (depot) depotChunks.set(depot.depotId, depot.chunks);
+      if (depot) {
+        const before = resumed ? (depotChunks.get(depot.depotId) ?? 0) : 0;
+        depotChunks.set(depot.depotId, Math.max(before, depot.chunks));
+      }
     }
   } catch {
     // no log (yet), or unreadable right now
