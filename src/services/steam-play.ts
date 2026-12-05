@@ -2,6 +2,12 @@ import fs from "fs/promises";
 
 const linePattern = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\] (.*)$/;
 
+function parseTime(parts: string[]): Date {
+  // Steam logs local time.
+  const [year, month, day, hour, minute, second] = parts.map(Number);
+  return new Date(year, month - 1, day, hour, minute, second);
+}
+
 /**
  * When the app's current session started, according to Steam's `gameprocess_log.txt`:
  * the first process Steam tracked for it since it last stopped, or since the client
@@ -18,9 +24,7 @@ export function parseSessionStart(log: string, appId: string): Date | null {
     if (message === `Remove ${appId} from running list` || message.startsWith("Client version:")) {
       start = null;
     } else if (!start && message.startsWith(`AppID ${appId} adding PID `)) {
-      // Steam logs local time.
-      const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
-      start = new Date(year, month - 1, day, hour, minute, second);
+      start = parseTime(match.slice(1, 7));
     }
   }
 
@@ -38,19 +42,29 @@ export async function readSessionStart(file: string, appId: string): Promise<Dat
   }
 }
 
+export type LastPlayed = { appId: string; at: Date };
+
 /**
- * Which of the given apps was played last, according to `gameprocess_log.txt`.
- * (Steam's own `LastPlayed` will not do: installing a game sets it, too.)
+ * Which of the given apps was played last, and until when, according to
+ * `gameprocess_log.txt`. (Steam's own `LastPlayed` will not do: installing a game
+ * sets it, too.)
  */
-export function parseLastPlayed(log: string, appIds: ReadonlySet<string>): string | null {
-  const stopped = [...log.matchAll(/\] Remove (\d+) from running list/g)].map((match) => match[1]);
-  return stopped.findLast((appId) => appIds.has(appId)) ?? null;
+export function parseLastPlayed(log: string, appIds: ReadonlySet<string>): LastPlayed | null {
+  let last: LastPlayed | null = null;
+
+  for (const line of log.split(/\r?\n/)) {
+    const match = linePattern.exec(line);
+    const appId = /^Remove (\d+) from running list$/.exec(match?.[7] ?? "")?.[1];
+    if (match && appId && appIds.has(appId)) last = { appId, at: parseTime(match.slice(1, 7)) };
+  }
+
+  return last;
 }
 
 /**
  * Like `parseLastPlayed`, from the log file; `null` when it cannot be read.
  */
-export async function readLastPlayed(file: string, appIds: ReadonlySet<string>): Promise<string | null> {
+export async function readLastPlayed(file: string, appIds: ReadonlySet<string>): Promise<LastPlayed | null> {
   try {
     return parseLastPlayed(await fs.readFile(file, "utf8"), appIds);
   } catch {

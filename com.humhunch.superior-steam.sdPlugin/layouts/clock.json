@@ -6,13 +6,36 @@
     {
       "key": "clock",
       "type": "text",
-      "rect": [6, 6, 220, 38],
-      "alignment": "center",
+      "rect": [6, 5, 106, 40],
+      "alignment": "right",
       "font": {
-        "size": 32,
+        "size": 34,
         "weight": 600
       },
       "text-overflow": "ellipsis"
+    },
+    {
+      "key": "weekday",
+      "type": "text",
+      "rect": [124, 5, 102, 21],
+      "alignment": "left",
+      "font": {
+        "size": 15,
+        "weight": 600
+      },
+      "text-overflow": "ellipsis"
+    },
+    {
+      "key": "date",
+      "type": "text",
+      "rect": [124, 25, 102, 20],
+      "alignment": "left",
+      "font": {
+        "size": 13,
+        "weight": 400
+      },
+      "text-overflow": "ellipsis",
+      "opacity": 0.8
     }
   ]
 }

@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import os from "os";
+import path from "path";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WillAppearEvent, WillDisappearEvent } from "@elgato/streamdeck";
 
 const infobars = vi.hoisted(() => [] as unknown[]);
@@ -7,6 +10,7 @@ const steam = vi.hoisted(() => ({
   appId: 0,
   updates: new Map<string, string>(),
   progress: null as number | null,
+  log: "",
 }));
 
 vi.mock("@elgato/streamdeck", () => ({
@@ -27,9 +31,9 @@ vi.mock("../../src/services/steam-singleton", () => {
     getDownloadProgress: async () => steam.progress,
     getAppById: (id: string) => (names[id] ? { name: names[id] } : undefined),
     getAppIconBase64: async () => null,
-    getProcessLogPath: () => "missing.txt",
+    getProcessLogPath: () => steam.log,
     getActiveAccountId: async () => 7,
-    getInstalledApps: () => [],
+    getInstalledApps: () => [{ id: 1 }, { id: 2 }],
   };
   return {
     tryGetSteam: async () => instance,
@@ -40,6 +44,7 @@ vi.mock("../../src/services/steam-singleton", () => {
 
 import { NowPlaying } from "../../src/actions/now-playing";
 
+const dir = mkdtempSync(path.join(os.tmpdir(), "superior-steam-playing-"));
 let layout: string;
 let shown: Record<string, unknown>;
 let sent: number;
@@ -62,7 +67,9 @@ const infobar = {
 
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date(2026, 11, 5, 21, 47, 0) });
-  Object.assign(steam, { running: true, appId: 0, updates: new Map(), progress: null });
+  const log = path.join(dir, "gameprocess_log.txt");
+  Object.assign(steam, { running: true, appId: 0, updates: new Map(), progress: null, log });
+  writeFileSync(log, "");
   fetchMock = vi.fn(async () => Response.json({ in_game: { logo: "/apps/1/x.jpg", rich_presence: status } }));
   vi.stubGlobal("fetch", fetchMock);
   status = undefined;
@@ -80,6 +87,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
 it("shows the game and counts the session, then the game as played last", async () => {
   expect(layout).toBe("layouts/clock.json");
 
@@ -92,9 +101,13 @@ it("shows the game and counts the session, then the game as played last", async 
   expect(shown).toMatchObject({ session: "1h 24m" });
 
   steam.appId = 0;
+  writeFileSync(steam.log, "[2026-12-05 23:11:00] Remove 1 from running list\n");
   await nowPlaying.update();
   expect(layout).toBe("layouts/last-played.json");
-  expect(shown).toMatchObject({ name: "First Game" });
+  expect(shown).toMatchObject({ name: "First Game", ago: "Last played just now" });
+
+  await vi.advanceTimersByTimeAsync(3 * 3600000);
+  expect(shown).toMatchObject({ ago: "Last played 3h ago" });
 });
 
 it("follows what the player does in the game", async () => {

@@ -31,7 +31,10 @@ describe("parseLastPlayed", () => {
   const log = ["632360", "730", "999"].map((appId) => stop.replace("632360", appId)).join("\n");
 
   it("picks the last of the given apps that stopped", () => {
-    expect(parseLastPlayed(log, new Set(["632360", "730", "10"]))).toBe("730");
+    expect(parseLastPlayed(log, new Set(["632360", "730", "10"]))).toEqual({
+      appId: "730",
+      at: new Date(2026, 11, 4, 16, 21, 28),
+    });
   });
 
   it("is null when none was played", () => {

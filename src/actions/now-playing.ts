@@ -20,7 +20,6 @@ const STATUS_INTERVAL_MS = 10000;
 export class NowPlaying extends SingletonAction {
   private state: InfobarState = { type: "idle", lastPlayed: null };
   private depotChunks: ReadonlyMap<string, number> = new Map();
-  private lastPlayedId: string | null = null;
 
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
@@ -56,7 +55,6 @@ export class NowPlaying extends SingletonAction {
 
     const runningAppId = String(await steam.getRunningAppId());
     if (runningAppId !== "0") {
-      this.lastPlayedId = runningAppId;
       const name = (await this.appName(steam, runningAppId)) ?? "Now playing";
       const icon = await steam.getAppIconBase64(runningAppId);
       const accountId = await steam.getActiveAccountId();
@@ -86,11 +84,12 @@ export class NowPlaying extends SingletonAction {
       };
     }
 
-    this.lastPlayedId ??= await readLastPlayed(
-      steam.getProcessLogPath(),
-      new Set(steam.getInstalledApps().map((app) => String(app.id))),
-    );
-    return { type: "idle", lastPlayed: this.lastPlayedId && (await this.appName(steam, this.lastPlayedId)) };
+    const appIds = new Set(steam.getInstalledApps().map((app) => String(app.id)));
+    const last = await readLastPlayed(steam.getProcessLogPath(), appIds);
+    const name = last && (await this.appName(steam, last.appId));
+    if (!last || !name) return { type: "idle", lastPlayed: null };
+
+    return { type: "idle", lastPlayed: { name, icon: await steam.getAppIconBase64(last.appId), at: last.at } };
   }
 
   /**
