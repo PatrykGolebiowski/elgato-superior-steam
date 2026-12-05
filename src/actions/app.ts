@@ -35,7 +35,7 @@ type Settings = {
 type OldSettings = { actionMode?: ActionMode; params?: string; accountName?: string };
 
 // Keep in step with the defaults in ui/app.html.
-const DEFAULT_ACTIONS: Record<Gesture, ActionMode> = { press: "launch", doublePress: "none", hold: "close" };
+const DEFAULT_ACTIONS: Record<Gesture, ActionMode> = { press: "launch", doublePress: "news", hold: "close" };
 
 // Value of the "Account" setting that means "do not switch account".
 const CURRENT_ACCOUNT = "@current";
@@ -78,8 +78,11 @@ function upgradeSettings(settings: Settings & OldSettings): Settings | null {
   if (actionMode === undefined && params === undefined && accountName === undefined) return null;
 
   const upgraded: Settings = { ...current, press: { action: actionMode, params, accountName, ...current.press } };
-  // Only keys that launch an app could close it.
-  if (actionMode && actionMode !== "launch") upgraded.hold ??= { action: "none" };
+  // A key that only opened a page keeps doing just that.
+  if (actionMode && actionMode !== "launch") {
+    upgraded.doublePress ??= { action: "none" };
+    upgraded.hold ??= { action: "none" };
+  }
   return upgraded;
 }
 
