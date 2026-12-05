@@ -5,7 +5,7 @@ A Stream Deck plugin for controlling the Steam client on Windows.
 ## Actions
 
 - **Big Picture** – toggle Big Picture mode; the key reflects the current state.
-- **App** – pick an installed app and launch it (with optional launch parameters), or open its news, properties, store page, community hub, or validate its files. An app can be launched as a specific account remembered on this PC; Steam is restarted as that account if someone else is signed in. The key shows the app's icon.
+- **App** – pick an installed app and launch it (with optional launch parameters), or open its news, properties, store page, community hub, or validate its files. An app can be launched as a specific account remembered on this PC; Steam is restarted as that account if someone else is signed in. The key shows the app's icon. Holding the key of the game being played for two seconds closes the game, the same way its window's close button does.
 - **Launch account** – start Steam signed in as one of the accounts remembered on this PC. The key shows the account's avatar, optionally with the avatar frame equipped on Steam, and animated: the frame, and the avatar itself when the account has an animated avatar. An avatar or frame changed on Steam shows up on the key by itself.
 - **Now playing** – for the Infobar of a Stream Deck Neo: the game being played, with its status as friends see it, the session time and a clock; otherwise the download in progress; otherwise the game played last and how long ago. While Steam is off, it shows a clock and the date.
 

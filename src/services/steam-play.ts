@@ -42,6 +42,43 @@ export async function readSessionStart(file: string, appId: string): Promise<Dat
   }
 }
 
+/**
+ * The processes of the app Steam is tracking right now, according to
+ * `gameprocess_log.txt`.
+ */
+export function parseTrackedPids(log: string, appId: string): number[] {
+  const pids = new Set<number>();
+
+  for (const line of log.split(/\r?\n/)) {
+    const message = linePattern.exec(line)?.[7];
+    if (!message) continue;
+
+    if (message === `Remove ${appId} from running list` || message.startsWith("Client version:")) {
+      pids.clear();
+      continue;
+    }
+
+    const change = /^AppID (\d+) (adding|no longer tracking) PID (\d+)\b/.exec(message);
+    if (change?.[1] !== appId) continue;
+
+    if (change[2] === "adding") pids.add(Number(change[3]));
+    else pids.delete(Number(change[3]));
+  }
+
+  return [...pids];
+}
+
+/**
+ * Like `parseTrackedPids`, from the log file; empty when it cannot be read.
+ */
+export async function readTrackedPids(file: string, appId: string): Promise<number[]> {
+  try {
+    return parseTrackedPids(await fs.readFile(file, "utf8"), appId);
+  } catch {
+    return [];
+  }
+}
+
 export type LastPlayed = { appId: string; at: Date };
 
 /**
