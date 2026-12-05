@@ -89,17 +89,16 @@ function watchContentLog(file: string): void {
   contentLogFollower = new LogFollower(file, (lines) => {
     // An update logs many state changes at once; only the last one per app matters.
     const changes = new Map<string, AppUpdateState>();
-    const depotChunks = new Map<string, number>();
+    let depotStarted = false;
     for (const line of lines) {
       const change = parseContentLogLine(line);
       if (change) changes.set(change.appId, change.state);
 
-      const depot = parseDepotChunksLine(line);
-      if (depot) depotChunks.set(depot.depotId, depot.chunks);
+      if (parseDepotChunksLine(line)) depotStarted = true;
     }
 
-    if (changes.size > 0 || depotChunks.size > 0) {
-      void appAction.updateStatesChanged(changes, depotChunks);
+    if (changes.size > 0 || depotStarted) {
+      void appAction.updateStatesChanged(changes, depotStarted);
       void nowPlayingAction.update();
     }
   });

@@ -1,6 +1,7 @@
 import UPNG from "upng-js";
 
 import type { AppUpdateState } from "./steam-content";
+import { toPngDataUri } from "./png";
 import { resizeRgba } from "./steam-profile";
 
 export interface CompositeOptions {
@@ -182,9 +183,7 @@ function downloadIcon(iconBase64: string, options: CompositeOptions): string {
   let image = iconBase64;
   const pixels = decodeIcon(iconBase64);
   if (pixels) {
-    const filled = renderWaterFill(pixels, level, phase);
-    const png = UPNG.encode([filled.buffer as ArrayBuffer], ICON_SIZE, ICON_SIZE, 0);
-    image = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+    image = toPngDataUri(renderWaterFill(pixels, level, phase), ICON_SIZE, ICON_SIZE);
   }
   // An icon that cannot be decoded (the small JPEG used offline) stays as it is,
   // with the percentage on it.

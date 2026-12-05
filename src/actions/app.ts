@@ -128,23 +128,22 @@ export class App extends SingletonAction<Settings> {
 
   /**
    * Steam reported apps needing, getting, pausing or finishing an update, or
-   * how many chunks a depot it starts downloading has.
+   * (`depotStarted`) that it starts downloading a depot.
    */
-  async updateStatesChanged(changes: Map<string, AppUpdateState>, depotChunks: Map<string, number>): Promise<void> {
-    for (const [depotId, chunks] of depotChunks) {
-      this.depotChunks.set(depotId, chunks);
-    }
+  async updateStatesChanged(changes: Map<string, AppUpdateState>, depotStarted: boolean): Promise<void> {
     for (const [appId, state] of changes) {
       this.updateStates.set(appId, state);
       if (state === "none" || state === "pending") {
         this.downloadProgress.delete(appId);
       }
     }
-    if (changes.size === 0) return;
 
     try {
       const steam = await tryGetSteam();
       if (!steam) return;
+
+      if (depotStarted) this.depotChunks = (await steam.getUpdateStates()).depotChunks;
+      if (changes.size === 0) return;
 
       await this.readDownloadProgress(steam);
       await this.showIcons(steam);
