@@ -3,7 +3,6 @@ import streamDeck from "@elgato/streamdeck";
 import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
-import { App2 } from "./actions/app2";
 import { NowPlaying } from "./actions/now-playing";
 import { SteamCMD } from "./services/steam-cmd";
 import { AppUpdateState, parseContentLogLine, parseDepotChunksLine } from "./services/steam-content";
@@ -28,19 +27,19 @@ process.on("uncaughtException", (error) => {
 });
 
 // Register actions
-const appActions = [new App(), new App2()];
+const appAction = new App();
 const bigPictureAction = new BigPicture();
 const launchAccountAction = new LaunchAccount();
 const nowPlayingAction = new NowPlaying();
 
 streamDeck.actions.registerAction(bigPictureAction);
-appActions.forEach((appAction) => streamDeck.actions.registerAction(appAction));
+streamDeck.actions.registerAction(appAction);
 streamDeck.actions.registerAction(launchAccountAction);
 streamDeck.actions.registerAction(nowPlayingAction);
 
 async function refreshAllIcons(steamRunning: boolean): Promise<void> {
   await Promise.all([
-    ...appActions.map((appAction) => appAction.refresh(steamRunning)),
+    appAction.refresh(steamRunning),
     bigPictureAction.refresh(steamRunning),
     launchAccountAction.refresh(steamRunning),
     nowPlayingAction.update(),
@@ -69,10 +68,10 @@ function watchSteamLog(file: string): void {
       return;
     }
 
-    appActions.forEach((appAction) => void appAction.appsChanged(event.stoppedAppIds));
+    void appAction.appsChanged(event.stoppedAppIds);
     void nowPlayingAction.update();
     setTimeout(() => {
-      appActions.forEach((appAction) => void appAction.checkRunningApp());
+      void appAction.checkRunningApp();
       void nowPlayingAction.update();
     }, RUNNING_APP_RECHECK_MS);
   });
@@ -100,7 +99,7 @@ function watchContentLog(file: string): void {
     }
 
     if (changes.size > 0 || depotStarted) {
-      appActions.forEach((appAction) => void appAction.updateStatesChanged(changes, depotStarted));
+      void appAction.updateStatesChanged(changes, depotStarted);
       void nowPlayingAction.update();
     }
   });

@@ -16,18 +16,26 @@ import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 import type { AppUpdateState } from "../services/steam-content";
 
-export type ActionMode = "launch" | "close" | "news" | "properties" | "store" | "community" | "validate";
+type ActionMode = "launch" | "close" | "news" | "properties" | "store" | "community" | "validate" | "none";
+type Gesture = "press" | "doublePress" | "hold";
 
-export type AppSettings = {
-  name: string;
-  id: string;
+type GestureSettings = {
+  action?: ActionMode;
   params?: string;
-  actionMode?: ActionMode;
   /** Account to launch the app as; missing or `CURRENT_ACCOUNT` = whoever is signed in. */
   accountName?: string;
 };
 
-type Settings = AppSettings;
+type Settings = {
+  name: string;
+  id: string;
+} & { [gesture in Gesture]?: GestureSettings };
+
+/** Settings up to version 0.1.5, when a key only had a press. */
+type OldSettings = { actionMode?: ActionMode; params?: string; accountName?: string };
+
+// Keep in step with the defaults in ui/app.html.
+const DEFAULT_ACTIONS: Record<Gesture, ActionMode> = { press: "launch", doublePress: "none", hold: "close" };
 
 // Value of the "Account" setting that means "do not switch account".
 const CURRENT_ACCOUNT = "@current";
@@ -47,15 +55,37 @@ const DOWNLOAD_FRAME_INTERVAL_MS = 100;
 const WAVE_FRAMES = 16;
 const DOWNLOAD_PROGRESS_EVERY_FRAMES = 10;
 
-// Holding the key of the running app this long closes it. The ring that shows it
-// only appears after a moment, so a normal press does not flash it.
-export const HOLD_TO_CLOSE_MS = 2000;
-export const HOLD_RING_DELAY_MS = 300;
+// A second press within this time makes it a double press.
+const DOUBLE_PRESS_MS = 300;
+
+// How long a key is held for its hold action. Closing the app takes longer, and a ring
+// shows it. The ring only appears after a moment, so a normal press does not flash it.
+const HOLD_MS = 500;
+const HOLD_TO_CLOSE_MS = 2000;
+const HOLD_RING_DELAY_MS = 300;
 const HOLD_FRAME_INTERVAL_MS = 100;
 
+function actionOf(settings: Settings, gesture: Gesture): ActionMode {
+  return settings[gesture]?.action ?? DEFAULT_ACTIONS[gesture];
+}
+
 /**
- * Launch an installed Steam app, or open one of its Steam pages. Holding the key of
- * the app Steam is running closes it.
+ * Settings of a key set up before it had gestures, changed so that it keeps doing what
+ * it did. Returns null when there is nothing to change.
+ */
+function upgradeSettings(settings: Settings & OldSettings): Settings | null {
+  const { actionMode, params, accountName, ...current } = settings;
+  if (actionMode === undefined && params === undefined && accountName === undefined) return null;
+
+  const upgraded: Settings = { ...current, press: { action: actionMode, params, accountName, ...current.press } };
+  // Only keys that launch an app could close it.
+  if (actionMode && actionMode !== "launch") upgraded.hold ??= { action: "none" };
+  return upgraded;
+}
+
+/**
+ * Launch an installed Steam app, close it, or open one of its Steam pages. A press, a
+ * double press and holding the key each have their own action.
  *
  * Icons are in colour. While Steam runs an app, only that app keeps its colour
  * and the others are grayed out. An app that needs an update, is being updated
@@ -66,7 +96,7 @@ const HOLD_FRAME_INTERVAL_MS = 100;
 export class App extends SingletonAction<Settings> {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
-  protected runningAppId = 0;
+  private runningAppId = 0;
 
   // App launched from a key that Steam has not reported as running yet. Steam takes
   // a few seconds to start a game, and the key should not wait for that.
@@ -81,11 +111,14 @@ export class App extends SingletonAction<Settings> {
   private downloadTimer: NodeJS.Timeout | null = null;
   private wavePhase = 0;
 
-  /** Keys that are down right now. */
-  protected pressed = new Set<string>();
+  /** Keys that are down and have not done anything yet. */
+  private pressed = new Set<string>();
 
-  /** Keys of the running app being held down to close it (action ID -> hold). */
-  protected holds = new Map<string, { timer: NodeJS.Timeout; progress?: number }>();
+  /** Presses that may still become a double press (action ID -> timer). */
+  private presses = new Map<string, NodeJS.Timeout>();
+
+  /** Keys that will do their hold action if they stay down (action ID -> hold). */
+  private holds = new Map<string, { timer: NodeJS.Timeout; progress?: number }>();
 
   /** App shown on each visible key (action ID -> app ID). */
   private keyApps = new Map<string, string>();
@@ -254,7 +287,7 @@ export class App extends SingletonAction<Settings> {
     await this.showIcons(steam);
   }
 
-  protected async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
+  private async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
     const image = await this.buildIcon(steam, appId, action.id);
     if (!image || this.shownImages.get(action.id) === image) return;
 
@@ -348,6 +381,9 @@ export class App extends SingletonAction<Settings> {
     this.shownImages.delete(ev.action.id);
 
     const payload = ev.payload.settings;
+    const upgraded = upgradeSettings(payload);
+    if (upgraded) await ev.action.setSettings(upgraded);
+
     if (!payload.id) return;
     this.keyApps.set(ev.action.id, payload.id);
 
@@ -365,6 +401,8 @@ export class App extends SingletonAction<Settings> {
 
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
     this.pressed.delete(ev.action.id);
+    clearTimeout(this.presses.get(ev.action.id));
+    this.presses.delete(ev.action.id);
     this.endHold(ev.action.id);
     this.shownImages.delete(ev.action.id);
     this.keyApps.delete(ev.action.id);
@@ -462,114 +500,121 @@ export class App extends SingletonAction<Settings> {
     }
   }
 
-  /**
-   * The key of the running app went down: close the app if it stays down long enough.
-   */
-  private startHold(action: KeyAction<Settings>, steam: Steam, appId: string): void {
-    this.endHold(action.id);
-
-    const start = Date.now();
-    const timer = setInterval(async () => {
-      const held = Date.now() - start;
-      try {
-        if (held < HOLD_TO_CLOSE_MS) {
-          if (held >= HOLD_RING_DELAY_MS) {
-            hold.progress = held / HOLD_TO_CLOSE_MS;
-            await this.showIcon(action, steam, appId);
-          }
-          return;
-        }
-
-        this.endHold(action.id);
-        streamDeck.logger.info(`[App] Closing app ${appId}`);
-        const closed = await steam.closeApp(appId);
-        await this.showIcon(action, steam, appId);
-        if (!closed) await action.showAlert();
-      } catch (error) {
-        streamDeck.logger.error(`[App] Failed to close app ${appId}: ${error}`);
-      }
-    }, HOLD_FRAME_INTERVAL_MS);
-    const hold: { timer: NodeJS.Timeout; progress?: number } = { timer };
-    this.holds.set(action.id, hold);
-  }
-
-  /**
-   * Stop waiting for a key to be held long enough. Returns whether it still was.
-   */
-  protected endHold(actionId: string): boolean {
-    const hold = this.holds.get(actionId);
-    if (!hold) return false;
-
-    clearInterval(hold.timer);
-    this.holds.delete(actionId);
-    return true;
-  }
-
-  override async onKeyUp(ev: KeyUpEvent<Settings>): Promise<void> {
-    this.pressed.delete(ev.action.id);
-    const progress = this.holds.get(ev.action.id)?.progress;
-    if (!this.endHold(ev.action.id)) return;
-
-    try {
-      const steam = await getSteam();
-      if (progress === undefined) {
-        // A normal press: Steam decides what launching the running app does.
-        await this.launch(steam, ev.payload.settings);
-      } else {
-        // Let go of too early: the app stays open.
-        await this.showIcon(ev.action, steam, ev.payload.settings.id);
-      }
-    } catch (error) {
-      streamDeck.logger.error(`[App] Failed to handle a released key: ${error}`);
-      await ev.action.showAlert();
-    }
-  }
-
-  private async launch(steam: Steam, settings: Settings): Promise<void> {
-    await steam.launchApp(
-      settings.id,
-      settings.params,
-      settings.accountName && settings.accountName !== CURRENT_ACCOUNT ? settings.accountName : undefined,
-    );
-  }
-
   override async onKeyDown(ev: KeyDownEvent<Settings>): Promise<void> {
-    this.pressed.add(ev.action.id);
-    const settings = ev.payload.settings;
-
+    const { settings } = ev.payload;
     if (!settings.id) {
       streamDeck.logger.warn(`[App] No app selected`);
       await ev.action.showAlert();
       return;
     }
 
-    const actionMode = settings.actionMode ?? "launch";
-    streamDeck.logger.info(`[App] Action '${actionMode}' on app: ${settings.name} (${settings.id})`);
+    const earlierPress = this.presses.get(ev.action.id);
+    if (earlierPress) {
+      clearTimeout(earlierPress);
+      this.presses.delete(ev.action.id);
+      await this.run(ev.action, settings, "doublePress");
+      return;
+    }
 
-    try {
-      const steam = await getSteam();
+    const hold = actionOf(settings, "hold");
+    // There is nothing to close unless the app is running.
+    const canHold = hold === "close" ? String(this.runningAppId) === settings.id : hold !== "none";
+    if (ev.payload.isInMultiAction || (!canHold && actionOf(settings, "doublePress") === "none")) {
+      await this.run(ev.action, settings, "press"); // it can only be a press: no need to wait
+      return;
+    }
 
-      // A key let go of while Steam was being read is a normal press, never a hold.
-      const running = String(this.runningAppId) === settings.id;
-      if (actionMode === "launch" && running && this.pressed.has(ev.action.id)) {
-        this.startHold(ev.action, steam, settings.id); // launches or closes once it is clear which
-        return;
+    this.pressed.add(ev.action.id);
+    if (canHold) this.startHold(ev.action, settings, hold === "close");
+  }
+
+  override async onKeyUp(ev: KeyUpEvent<Settings>): Promise<void> {
+    const { id } = ev.action;
+    const { settings } = ev.payload;
+    if (!this.pressed.delete(id)) return; // already dealt with
+
+    const ringShown = this.holds.get(id)?.progress !== undefined;
+    this.endHold(id);
+    if (ringShown) {
+      await this.redraw(ev.action, settings); // let go of too early: the app stays open
+      return;
+    }
+
+    if (actionOf(settings, "doublePress") === "none") {
+      await this.run(ev.action, settings, "press");
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.presses.delete(id);
+      void this.run(ev.action, settings, "press");
+    }, DOUBLE_PRESS_MS);
+    this.presses.set(id, timer);
+  }
+
+  /**
+   * A key went down: do its hold action if it stays down long enough.
+   */
+  private startHold(key: KeyAction<Settings>, settings: Settings, withRing: boolean): void {
+    this.endHold(key.id);
+
+    const start = Date.now();
+    const duration = withRing ? HOLD_TO_CLOSE_MS : HOLD_MS;
+    const timer = setInterval(async () => {
+      const held = Date.now() - start;
+      if (held >= duration) {
+        this.endHold(key.id);
+        this.pressed.delete(key.id);
+        await this.run(key, settings, "hold");
+        if (withRing) await this.redraw(key, settings);
+      } else if (withRing && held >= HOLD_RING_DELAY_MS) {
+        hold.progress = held / duration;
+        await this.redraw(key, settings);
       }
+    }, HOLD_FRAME_INTERVAL_MS);
+    const hold: { timer: NodeJS.Timeout; progress?: number } = { timer };
+    this.holds.set(key.id, hold);
+  }
 
-      await this.perform(steam, settings, actionMode);
+  private endHold(actionId: string): void {
+    clearInterval(this.holds.get(actionId)?.timer);
+    this.holds.delete(actionId);
+  }
+
+  private async redraw(key: KeyAction<Settings>, settings: Settings): Promise<void> {
+    try {
+      const steam = await tryGetSteam();
+      if (steam) await this.showIcon(key, steam, settings.id);
     } catch (error) {
-      streamDeck.logger.error(`[App] Action '${actionMode}' failed: ${error}`);
-      await ev.action.showAlert();
+      streamDeck.logger.error(`[App] Failed to redraw a key: ${error}`);
     }
   }
 
-  protected async perform(steam: Steam, settings: Settings, actionMode: ActionMode): Promise<void> {
+  private async run(key: KeyAction<Settings>, settings: Settings, gesture: Gesture): Promise<void> {
+    const actionMode = actionOf(settings, gesture);
+    if (actionMode === "none") return;
+
+    streamDeck.logger.info(`[App] ${gesture}: '${actionMode}' on app: ${settings.name} (${settings.id})`);
+    try {
+      await this.perform(await getSteam(), settings.id, actionMode, settings[gesture]);
+    } catch (error) {
+      streamDeck.logger.error(`[App] Action '${actionMode}' failed: ${error}`);
+      await key.showAlert();
+    }
+  }
+
+  private async perform(
+    steam: Steam,
+    appId: string,
+    actionMode: ActionMode,
+    { params, accountName }: GestureSettings = {},
+  ): Promise<void> {
     switch (actionMode) {
       case "launch":
         // Mark first: the key should react before Steam does.
-        await this.markLaunching(steam, settings.id);
+        await this.markLaunching(steam, appId);
         try {
-          await this.launch(steam, settings);
+          await steam.launchApp(appId, params, accountName === CURRENT_ACCOUNT ? undefined : accountName || undefined);
         } catch (error) {
           this.clearLaunching();
           await this.showIcons(steam);
@@ -577,22 +622,22 @@ export class App extends SingletonAction<Settings> {
         }
         break;
       case "close":
-        if (!(await steam.closeApp(settings.id))) throw new Error("The app is not running or cannot be closed");
+        if (!(await steam.closeApp(appId))) throw new Error("The app is not running or cannot be closed");
         break;
       case "news":
-        await steam.openAppNews(settings.id);
+        await steam.openAppNews(appId);
         break;
       case "properties":
-        await steam.openAppProperties(settings.id);
+        await steam.openAppProperties(appId);
         break;
       case "store":
-        await steam.openAppStore(settings.id);
+        await steam.openAppStore(appId);
         break;
       case "community":
-        await steam.openAppCommunity(settings.id);
+        await steam.openAppCommunity(appId);
         break;
       case "validate":
-        await steam.validateApp(settings.id);
+        await steam.validateApp(appId);
         break;
     }
   }

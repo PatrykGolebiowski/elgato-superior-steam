@@ -25,22 +25,8 @@
       "Name": "App",
       "UUID": "com.humhunch.superior-steam.run-app",
       "Icon": "imgs/actions/steam/app",
-      "Tooltip": "Installed Steam games.",
-      "PropertyInspectorPath": "ui/app.html",
-      "Controllers": ["Keypad"],
-      "States": [
-        {
-          "Image": "imgs/actions/steam/app",
-          "TitleAlignment": "middle"
-        }
-      ]
-    },
-    {
-      "Name": "App 2",
-      "UUID": "com.humhunch.superior-steam.run-app-2",
-      "Icon": "imgs/actions/steam/app",
       "Tooltip": "Installed Steam games, with actions for a press, a double press and holding the key.",
-      "PropertyInspectorPath": "ui/app2.html",
+      "PropertyInspectorPath": "ui/app.html",
       "Controllers": ["Keypad"],
       "States": [
         {
