@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+  <head lang="en">
+    <meta charset="utf-8" />
+    <script src="shared/sdpi-components.js"></script>
+    <style>
+      .gestures {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        max-width: 324px;
+        margin: 10px 0 10px 20px;
+      }
+      .gestures button {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        padding: 10px 4px;
+        border: 2px solid #4a4a4a;
+        border-radius: 12px;
+        background: #000;
+        color: #d8d8d8;
+        font:
+          12px "Segoe UI",
+          sans-serif;
+        cursor: pointer;
+      }
+      .gestures button:hover {
+        border-color: #6e6e6e;
+      }
+      .gestures button[aria-pressed="true"] {
+        border-color: #0078ff;
+      }
+      .gestures svg {
+        width: 28px;
+        height: 28px;
+        fill: none;
+        stroke: #fff;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .gestures small {
+        color: #969696;
+        font-size: 11px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <sdpi-item label="App">
+      <sdpi-select
+        setting="id"
+        datasource="installedApps"
+        loading="Loading installed apps..."
+        placeholder="Please choose from installed apps"
+      >
+      </sdpi-select>
+    </sdpi-item>
+
+    <div class="gestures"></div>
+
+    <div id="settings"></div>
+
+    <script>
+      // Keep the default actions in step with src/actions/app2.ts.
+      const gestures = [
+        { id: "press", label: "Press", action: "launch" },
+        { id: "doublePress", label: "Double press", action: "none" },
+        { id: "hold", label: "Hold", action: "close" },
+      ];
+      const actions = {
+        none: ["Nothing", '<path d="M6 12h12"/>'],
+        launch: ["Launch", '<path d="M8 5l11 7-11 7z"/>'],
+        close: ["Close game", '<path d="M6 6l12 12M18 6L6 18"/>'],
+        news: ["Open news", '<path d="M4 5h16v14H4zM8 9h8M8 12h8M8 15h5"/>'],
+        properties: [
+          "Open properties",
+          '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+        ],
+        store: [
+          "Open store page",
+          '<path d="M3 4h3l2 11h10l2-8H7"/><circle cx="9" cy="19" r="1"/><circle cx="17" cy="19" r="1"/>',
+        ],
+        community: [
+          "Open community hub",
+          '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3 3 0 0 1 0 6M17 14c2 1 4 3 4 6"/>',
+        ],
+        validate: ["Validate files", '<path d="M6 3h8l4 4v14H6zM9 14l2 2 4-4"/>'],
+      };
+
+      const tiles = document.querySelector(".gestures");
+      const panels = document.getElementById("settings");
+
+      for (const gesture of gestures) {
+        const tile = document.createElement("button");
+        tile.type = "button";
+        tiles.append(tile);
+
+        const panel = document.createElement("div");
+        panel.innerHTML = `
+          <sdpi-item label="${gesture.label}">
+            <sdpi-select class="action" setting="${gesture.id}.action" default="${gesture.action}"></sdpi-select>
+          </sdpi-item>
+          <div class="launch">
+            <sdpi-item label="Parameters">
+              <sdpi-textfield setting="${gesture.id}.params" placeholder="Optional launch parameters"></sdpi-textfield>
+            </sdpi-item>
+            <sdpi-item label="Account">
+              <sdpi-select
+                setting="${gesture.id}.accountName"
+                datasource="steamUsers"
+                default="@current"
+                loading="Loading accounts..."
+              ></sdpi-select>
+            </sdpi-item>
+          </div>`;
+        panels.append(panel);
+
+        // Added now that the select is on the page: it does not notice options it starts with.
+        const select = panel.querySelector(".action");
+        for (const [value, [label]] of Object.entries(actions)) select.append(new Option(label, value));
+
+        const update = () => {
+          const value = select.value || gesture.action;
+          const [label, icon] = actions[value] ?? actions.none;
+          tile.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg>${gesture.label}<small>${label}</small>`;
+          // Launch parameters and the account only apply to "Launch".
+          panel.querySelector(".launch").hidden = value !== "launch";
+        };
+        // sdpi components fire "valuechange" for user input and when settings load.
+        select.addEventListener("valuechange", update);
+        update();
+
+        gesture.show = (shown) => {
+          tile.setAttribute("aria-pressed", String(shown));
+          panel.hidden = !shown;
+        };
+        tile.addEventListener("click", () => gestures.forEach((other) => other.show(other === gesture)));
+      }
+      gestures.forEach((gesture, index) => gesture.show(index === 0));
+    </script>
+  </body>
+</html>

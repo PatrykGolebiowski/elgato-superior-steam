@@ -16,9 +16,9 @@ import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 import type { AppUpdateState } from "../services/steam-content";
 
-type ActionMode = "launch" | "news" | "properties" | "store" | "community" | "validate";
+export type ActionMode = "launch" | "close" | "news" | "properties" | "store" | "community" | "validate";
 
-type Settings = {
+export type AppSettings = {
   name: string;
   id: string;
   params?: string;
@@ -26,6 +26,8 @@ type Settings = {
   /** Account to launch the app as; missing or `CURRENT_ACCOUNT` = whoever is signed in. */
   accountName?: string;
 };
+
+type Settings = AppSettings;
 
 // Value of the "Account" setting that means "do not switch account".
 const CURRENT_ACCOUNT = "@current";
@@ -47,8 +49,8 @@ const DOWNLOAD_PROGRESS_EVERY_FRAMES = 10;
 
 // Holding the key of the running app this long closes it. The ring that shows it
 // only appears after a moment, so a normal press does not flash it.
-const HOLD_TO_CLOSE_MS = 2000;
-const HOLD_RING_DELAY_MS = 300;
+export const HOLD_TO_CLOSE_MS = 2000;
+export const HOLD_RING_DELAY_MS = 300;
 const HOLD_FRAME_INTERVAL_MS = 100;
 
 /**
@@ -64,7 +66,7 @@ const HOLD_FRAME_INTERVAL_MS = 100;
 export class App extends SingletonAction<Settings> {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
-  private runningAppId = 0;
+  protected runningAppId = 0;
 
   // App launched from a key that Steam has not reported as running yet. Steam takes
   // a few seconds to start a game, and the key should not wait for that.
@@ -80,10 +82,10 @@ export class App extends SingletonAction<Settings> {
   private wavePhase = 0;
 
   /** Keys that are down right now. */
-  private pressed = new Set<string>();
+  protected pressed = new Set<string>();
 
   /** Keys of the running app being held down to close it (action ID -> hold). */
-  private holds = new Map<string, { timer: NodeJS.Timeout; progress?: number }>();
+  protected holds = new Map<string, { timer: NodeJS.Timeout; progress?: number }>();
 
   /** App shown on each visible key (action ID -> app ID). */
   private keyApps = new Map<string, string>();
@@ -252,7 +254,7 @@ export class App extends SingletonAction<Settings> {
     await this.showIcons(steam);
   }
 
-  private async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
+  protected async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
     const image = await this.buildIcon(steam, appId, action.id);
     if (!image || this.shownImages.get(action.id) === image) return;
 
@@ -494,7 +496,7 @@ export class App extends SingletonAction<Settings> {
   /**
    * Stop waiting for a key to be held long enough. Returns whether it still was.
    */
-  private endHold(actionId: string): boolean {
+  protected endHold(actionId: string): boolean {
     const hold = this.holds.get(actionId);
     if (!hold) return false;
 
@@ -547,43 +549,51 @@ export class App extends SingletonAction<Settings> {
     try {
       const steam = await getSteam();
 
-      switch (actionMode) {
-        case "launch":
-          // A key let go of while Steam was being read is a normal press, never a hold.
-          if (String(this.runningAppId) === settings.id && this.pressed.has(ev.action.id)) {
-            this.startHold(ev.action, steam, settings.id); // launches or closes once it is clear which
-            break;
-          }
-
-          // Mark first: the key should react before Steam does.
-          await this.markLaunching(steam, settings.id);
-          try {
-            await this.launch(steam, settings);
-          } catch (error) {
-            this.clearLaunching();
-            await this.showIcons(steam);
-            throw error;
-          }
-          break;
-        case "news":
-          await steam.openAppNews(settings.id);
-          break;
-        case "properties":
-          await steam.openAppProperties(settings.id);
-          break;
-        case "store":
-          await steam.openAppStore(settings.id);
-          break;
-        case "community":
-          await steam.openAppCommunity(settings.id);
-          break;
-        case "validate":
-          await steam.validateApp(settings.id);
-          break;
+      // A key let go of while Steam was being read is a normal press, never a hold.
+      const running = String(this.runningAppId) === settings.id;
+      if (actionMode === "launch" && running && this.pressed.has(ev.action.id)) {
+        this.startHold(ev.action, steam, settings.id); // launches or closes once it is clear which
+        return;
       }
+
+      await this.perform(steam, settings, actionMode);
     } catch (error) {
       streamDeck.logger.error(`[App] Action '${actionMode}' failed: ${error}`);
       await ev.action.showAlert();
+    }
+  }
+
+  protected async perform(steam: Steam, settings: Settings, actionMode: ActionMode): Promise<void> {
+    switch (actionMode) {
+      case "launch":
+        // Mark first: the key should react before Steam does.
+        await this.markLaunching(steam, settings.id);
+        try {
+          await this.launch(steam, settings);
+        } catch (error) {
+          this.clearLaunching();
+          await this.showIcons(steam);
+          throw error;
+        }
+        break;
+      case "close":
+        if (!(await steam.closeApp(settings.id))) throw new Error("The app is not running or cannot be closed");
+        break;
+      case "news":
+        await steam.openAppNews(settings.id);
+        break;
+      case "properties":
+        await steam.openAppProperties(settings.id);
+        break;
+      case "store":
+        await steam.openAppStore(settings.id);
+        break;
+      case "community":
+        await steam.openAppCommunity(settings.id);
+        break;
+      case "validate":
+        await steam.validateApp(settings.id);
+        break;
     }
   }
 }
