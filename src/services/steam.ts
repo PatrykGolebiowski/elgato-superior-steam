@@ -19,11 +19,17 @@ const STEAM_REGISTRY_KEY = "HKCU\\Software\\Valve\\Steam";
  * Split a command line into arguments; double quotes keep an argument with spaces together.
  */
 export function splitArguments(commandLine: string): string[] {
-  const args: string[] = [];
-  for (const match of commandLine.matchAll(/"([^"]*)"|(\S+)/g)) {
-    args.push(match[1] ?? match[2]);
-  }
-  return args;
+  const args = commandLine.match(/(?:"[^"]*"|[^\s"])+/g) ?? [];
+  return args.map((arg) => arg.replaceAll('"', ""));
+}
+
+/**
+ * Make an argument survive `openApp`, which puts it in quotes inside a PowerShell
+ * string: there `$` and a backtick have a meaning, and a backslash at the end would
+ * escape the closing quote.
+ */
+export function escapeArgument(arg: string): string {
+  return arg.replace(/\\+$/, "$&$&").replace(/[`$]/g, "`$&");
 }
 
 class SteamUserRegistry {
@@ -338,11 +344,15 @@ class SteamProtocol {
         }
       }
 
-      await openApp(this.steamExe, { arguments: ["-login", accountName, ...extraArguments] });
+      await this.runSteam(["-login", accountName, ...extraArguments]);
     } else {
       streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam...`);
       await open(this.steamExe, { wait: false });
     }
+  }
+
+  private async runSteam(args: string[]): Promise<void> {
+    await openApp(this.steamExe, { arguments: args.map(escapeArgument) });
   }
 
   async exitSteam(): Promise<void> {
@@ -367,8 +377,14 @@ class SteamProtocol {
 
   // App actions
   async launchApp(id: string, params?: string): Promise<void> {
-    const url = params ? `steam://launch/${id}//${params}` : `steam://launch/${id}`;
-    await open(url);
+    const args = splitArguments(params ?? "");
+    if (args.length === 0) {
+      await open(`steam://launch/${id}`);
+      return;
+    }
+
+    // Not a link: `steam://launch` drops parameters, and `steam://run` asks about them every time.
+    await this.runSteam(["-applaunch", id, ...args]);
   }
 
   async openAppNews(id: string): Promise<void> {
