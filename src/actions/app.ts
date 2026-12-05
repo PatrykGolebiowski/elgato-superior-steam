@@ -2,6 +2,7 @@ import streamDeck, {
   action,
   KeyAction,
   KeyDownEvent,
+  KeyUpEvent,
   SingletonAction,
   DidReceiveSettingsEvent,
   SendToPluginEvent,
@@ -44,8 +45,15 @@ const DOWNLOAD_FRAME_INTERVAL_MS = 100;
 const WAVE_FRAMES = 16;
 const DOWNLOAD_PROGRESS_EVERY_FRAMES = 10;
 
+// Holding the key of the running app this long closes it. The ring that shows it
+// only appears after a moment, so a normal press does not flash it.
+const HOLD_TO_CLOSE_MS = 2000;
+const HOLD_RING_DELAY_MS = 300;
+const HOLD_FRAME_INTERVAL_MS = 100;
+
 /**
- * Launch an installed Steam app, or open one of its Steam pages.
+ * Launch an installed Steam app, or open one of its Steam pages. Holding the key of
+ * the app Steam is running closes it.
  *
  * Icons are in colour. While Steam runs an app, only that app keeps its colour
  * and the others are grayed out. An app that needs an update, is being updated
@@ -71,6 +79,12 @@ export class App extends SingletonAction<Settings> {
   private downloadTimer: NodeJS.Timeout | null = null;
   private wavePhase = 0;
 
+  /** Keys that are down right now. */
+  private pressed = new Set<string>();
+
+  /** Keys of the running app being held down to close it (action ID -> hold). */
+  private holds = new Map<string, { timer: NodeJS.Timeout; progress?: number }>();
+
   /** App shown on each visible key (action ID -> app ID). */
   private keyApps = new Map<string, string>();
 
@@ -85,20 +99,22 @@ export class App extends SingletonAction<Settings> {
     return this.launchingAppId;
   }
 
-  private async buildIcon(steam: Steam, appId: string): Promise<string | null> {
+  private async buildIcon(steam: Steam, appId: string, actionId: string): Promise<string | null> {
     const iconBase64 = await steam.getAppIconBase64(appId);
     if (!iconBase64) return null;
 
     const activeAppId = this.activeAppId;
     const grayscale = activeAppId !== null && activeAppId !== appId;
     const updateState = this.shownUpdateState(appId);
-    if (!grayscale && updateState === "none") return iconBase64;
+    const holdProgress = this.holds.get(actionId)?.progress;
+    if (!grayscale && updateState === "none" && holdProgress === undefined) return iconBase64;
 
     return compositeAppIcon(iconBase64, {
       grayscale,
       updateState,
       progress: this.downloadProgress.get(appId),
       wavePhase: this.wavePhase / WAVE_FRAMES,
+      holdProgress,
     });
   }
 
@@ -238,7 +254,7 @@ export class App extends SingletonAction<Settings> {
   }
 
   private async showIcon(action: KeyAction<Settings>, steam: Steam, appId: string): Promise<void> {
-    const image = await this.buildIcon(steam, appId);
+    const image = await this.buildIcon(steam, appId, action.id);
     if (!image || this.shownImages.get(action.id) === image) return;
 
     this.shownImages.set(action.id, image);
@@ -347,6 +363,8 @@ export class App extends SingletonAction<Settings> {
   }
 
   override onWillDisappear(ev: WillDisappearEvent<Settings>): void {
+    this.pressed.delete(ev.action.id);
+    this.endHold(ev.action.id);
     this.shownImages.delete(ev.action.id);
     this.keyApps.delete(ev.action.id);
     this.followDownloads();
@@ -443,7 +461,79 @@ export class App extends SingletonAction<Settings> {
     }
   }
 
+  /**
+   * The key of the running app went down: close the app if it stays down long enough.
+   */
+  private startHold(action: KeyAction<Settings>, steam: Steam, appId: string): void {
+    this.endHold(action.id);
+
+    const start = Date.now();
+    const timer = setInterval(async () => {
+      const held = Date.now() - start;
+      try {
+        if (held < HOLD_TO_CLOSE_MS) {
+          if (held >= HOLD_RING_DELAY_MS) {
+            hold.progress = held / HOLD_TO_CLOSE_MS;
+            await this.showIcon(action, steam, appId);
+          }
+          return;
+        }
+
+        this.endHold(action.id);
+        streamDeck.logger.info(`[App] Closing app ${appId}`);
+        const closed = await steam.closeApp(appId);
+        await this.showIcon(action, steam, appId);
+        if (!closed) await action.showAlert();
+      } catch (error) {
+        streamDeck.logger.error(`[App] Failed to close app ${appId}: ${error}`);
+      }
+    }, HOLD_FRAME_INTERVAL_MS);
+    const hold: { timer: NodeJS.Timeout; progress?: number } = { timer };
+    this.holds.set(action.id, hold);
+  }
+
+  /**
+   * Stop waiting for a key to be held long enough. Returns whether it still was.
+   */
+  private endHold(actionId: string): boolean {
+    const hold = this.holds.get(actionId);
+    if (!hold) return false;
+
+    clearInterval(hold.timer);
+    this.holds.delete(actionId);
+    return true;
+  }
+
+  override async onKeyUp(ev: KeyUpEvent<Settings>): Promise<void> {
+    this.pressed.delete(ev.action.id);
+    const progress = this.holds.get(ev.action.id)?.progress;
+    if (!this.endHold(ev.action.id)) return;
+
+    try {
+      const steam = await getSteam();
+      if (progress === undefined) {
+        // A normal press: Steam decides what launching the running app does.
+        await this.launch(steam, ev.payload.settings);
+      } else {
+        // Let go of too early: the app stays open.
+        await this.showIcon(ev.action, steam, ev.payload.settings.id);
+      }
+    } catch (error) {
+      streamDeck.logger.error(`[App] Failed to handle a released key: ${error}`);
+      await ev.action.showAlert();
+    }
+  }
+
+  private async launch(steam: Steam, settings: Settings): Promise<void> {
+    await steam.launchApp(
+      settings.id,
+      settings.params,
+      settings.accountName && settings.accountName !== CURRENT_ACCOUNT ? settings.accountName : undefined,
+    );
+  }
+
   override async onKeyDown(ev: KeyDownEvent<Settings>): Promise<void> {
+    this.pressed.add(ev.action.id);
     const settings = ev.payload.settings;
 
     if (!settings.id) {
@@ -460,14 +550,16 @@ export class App extends SingletonAction<Settings> {
 
       switch (actionMode) {
         case "launch":
+          // A key let go of while Steam was being read is a normal press, never a hold.
+          if (String(this.runningAppId) === settings.id && this.pressed.has(ev.action.id)) {
+            this.startHold(ev.action, steam, settings.id); // launches or closes once it is clear which
+            break;
+          }
+
           // Mark first: the key should react before Steam does.
           await this.markLaunching(steam, settings.id);
           try {
-            await steam.launchApp(
-              settings.id,
-              settings.params,
-              settings.accountName && settings.accountName !== CURRENT_ACCOUNT ? settings.accountName : undefined,
-            );
+            await this.launch(steam, settings);
           } catch (error) {
             this.clearLaunching();
             await this.showIcons(steam);

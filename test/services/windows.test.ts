@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isProcessRunning, parseRegExport, readRegistryKey } from "../../src/services/windows";
+import { closeProcess, isProcessRunning, parseRegExport, readRegistryKey } from "../../src/services/windows";
 
 describe("parseRegExport", () => {
   const sample = [
@@ -53,5 +53,12 @@ describe("isProcessRunning", () => {
 
   it("returns false for a process that does not exist", async () => {
     await expect(isProcessRunning("nonexistent-test-process-12345.exe")).resolves.toBe(false);
+  });
+});
+
+describe("closeProcess", () => {
+  it("returns false for a process that does not exist", async () => {
+    // Process IDs are multiples of four.
+    await expect(closeProcess(4294967291)).resolves.toBe(false);
   });
 });

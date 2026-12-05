@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile);
 const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
 const regExe = path.join(system32, "reg.exe");
 const tasklistExe = path.join(system32, "tasklist.exe");
+const taskkillExe = path.join(system32, "taskkill.exe");
 
 const REG_EXPORT_ATTEMPTS = 3;
 
@@ -97,6 +98,21 @@ export async function isProcessRunning(imageName: string): Promise<boolean> {
     });
     // A match is a CSV row starting with the image name; "no tasks" is a localized message.
     return stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ask a process to close, as if its window's close button was clicked; it may
+ * still ask about unsaved work or refuse. Resolves to `false` when the process has
+ * no window to close (or may not be touched).
+ */
+export async function closeProcess(pid: number): Promise<boolean> {
+  try {
+    // Without /F, taskkill only sends the close request and never ends the process itself.
+    await execFileAsync(taskkillExe, ["/PID", String(pid)], { windowsHide: true });
+    return true;
   } catch {
     return false;
   }

@@ -15,6 +15,8 @@ export interface CompositeOptions {
   progress?: number | null;
   /** Where the wave on the water is in its cycle, from 0 to 1 (animates `updating`). */
   wavePhase?: number;
+  /** How far the key has been held to close the app, from 0 to 1; draws a ring that fills up. */
+  holdProgress?: number;
 }
 
 // Stream Deck key icon size
@@ -34,6 +36,31 @@ function badge(symbol: string): string {
   return `
   <circle cx="116" cy="28" r="21" fill="${BADGE_GRAY}" stroke="#000" stroke-opacity="0.5" stroke-width="2"/>
   <g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${symbol}</g>`;
+}
+
+const HOLD_RING_RADIUS = 56;
+const HOLD_RING_STEPS = 60;
+
+/**
+ * A ring that closes clockwise from the top, on a dimmed icon.
+ */
+function holdRing(progress: number): string {
+  const centre = ICON_SIZE / 2;
+  const steps = Math.round(Math.min(1, Math.max(0, progress)) * HOLD_RING_STEPS);
+  const points = Array.from({ length: steps + 1 }, (_, step) => {
+    const angle = (2 * Math.PI * step) / HOLD_RING_STEPS;
+    const x = centre + HOLD_RING_RADIUS * Math.sin(angle);
+    const y = centre - HOLD_RING_RADIUS * Math.cos(angle);
+    return `${x.toFixed(1)} ${y.toFixed(1)}`;
+  });
+
+  return `
+  <rect width="${ICON_SIZE}" height="${ICON_SIZE}" fill="#000" fill-opacity="0.55"/>
+  <g fill="none" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="${centre}" cy="${centre}" r="${HOLD_RING_RADIUS}" stroke="#fff" stroke-opacity="0.25"/>
+    <path d="M${points.join("L")}" stroke="#fff"/>
+    <path d="M54 54l36 36M90 54l-36 36" stroke="#fff"/>
+  </g>`;
 }
 
 const WAVE_HEIGHT = 4;
@@ -173,16 +200,16 @@ function downloadIcon(iconBase64: string, options: CompositeOptions): string {
  * Returns a base64 data URI of the final SVG.
  */
 export function compositeAppIcon(iconBase64: string, options: CompositeOptions = {}): string {
-  const { grayscale = false, updateState = "none" } = options;
+  const { grayscale = false, updateState = "none", holdProgress } = options;
 
   let svg: string;
-  if (updateState === "updating" || updateState === "paused") {
+  if (holdProgress === undefined && (updateState === "updating" || updateState === "paused")) {
     svg = downloadIcon(iconBase64, options);
   } else {
     svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}">
   <defs>${grayscale ? GRAYSCALE_FILTER : ""}
   </defs>
-  <image href="${iconBase64}" width="${ICON_SIZE}" height="${ICON_SIZE}" ${grayscale ? 'filter="url(#grayscale)"' : ""}/>${updateState === "pending" ? badge(DOWNLOAD_SYMBOL) : ""}
+  <image href="${iconBase64}" width="${ICON_SIZE}" height="${ICON_SIZE}" ${grayscale ? 'filter="url(#grayscale)"' : ""}/>${updateState === "pending" ? badge(DOWNLOAD_SYMBOL) : ""}${holdProgress === undefined ? "" : holdRing(holdProgress)}
 </svg>`;
   }
 

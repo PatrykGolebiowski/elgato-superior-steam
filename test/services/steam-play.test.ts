@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseLastPlayed, parseSessionStart } from "../../src/services/steam-play";
+import { parseLastPlayed, parseSessionStart, parseTrackedPids } from "../../src/services/steam-play";
 
 const start = '[2026-12-04 15:47:51] AppID 632360 adding PID 29864 as a tracked process ""C:\\Games\\Game.exe""';
 const child = "[2026-12-04 15:48:30] AppID 632360 adding PID 23560 as a tracked process";
@@ -24,6 +24,22 @@ describe("parseSessionStart", () => {
   it("only looks at the given app", () => {
     expect(parseSessionStart(start, "63236")).toBeNull();
     expect(parseSessionStart([start, stop.replace("632360", "730")].join("\n"), "632360")).not.toBeNull();
+  });
+});
+
+describe("parseTrackedPids", () => {
+  it("lists the app's processes that are still tracked", () => {
+    const gone = "[2026-12-04 15:49:00] AppID 632360 no longer tracking PID 23560, exit code 0";
+    const other = start.replace("632360", "730").replace("29864", "5");
+
+    expect(parseTrackedPids([start, child, other].join("\r\n"), "632360")).toEqual([29864, 23560]);
+    expect(parseTrackedPids([start, child, gone].join("\n"), "632360")).toEqual([29864]);
+  });
+
+  it("is empty after the app stopped or the client was restarted", () => {
+    for (const end of [stop, "[2026-12-04 16:33:29] Client version: 1794536281"]) {
+      expect(parseTrackedPids([start, child, end].join("\n"), "632360")).toEqual([]);
+    }
   });
 });
 

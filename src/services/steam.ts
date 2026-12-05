@@ -8,7 +8,8 @@ import UPNG from "upng-js";
 
 import { AppUpdateState, readContentLog, readDownloadProgress, updateStateFromFlags } from "./steam-content";
 import { readBigPictureState } from "./steam-log";
-import { isProcessRunning, readRegistryKey } from "./windows";
+import { readTrackedPids } from "./steam-play";
+import { closeProcess, isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -653,6 +654,19 @@ export class Steam {
     }
 
     await this.protocol.launchApp(id, params);
+  }
+
+  /**
+   * Ask the app to close, if Steam is running it. Resolves to `false` when there was
+   * nothing to ask.
+   */
+  async closeApp(id: string): Promise<boolean> {
+    // Asked again right before: process IDs of an app that is gone may belong to something else.
+    if (String(await this.getRunningAppId()) !== id) return false;
+
+    const pids = await readTrackedPids(this.getProcessLogPath(), id);
+    const closed = await Promise.all(pids.map((pid) => closeProcess(pid)));
+    return closed.includes(true);
   }
 
   /**
