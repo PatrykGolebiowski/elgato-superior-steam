@@ -17,7 +17,7 @@
     {
       "key": "weekday",
       "type": "text",
-      "rect": [124, 5, 102, 21],
+      "rect": [124, 5, 102, 20],
       "alignment": "left",
       "font": {
         "size": 15,
