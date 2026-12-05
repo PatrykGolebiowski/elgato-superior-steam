@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+
+import { parseLastPlayed, parseSessionStart } from "../../src/services/steam-play";
+
+const start = '[2026-12-04 15:47:51] AppID 632360 adding PID 29864 as a tracked process ""C:\\Games\\Game.exe""';
+const child = "[2026-12-04 15:48:30] AppID 632360 adding PID 23560 as a tracked process";
+const stop = "[2026-12-04 16:21:28] Remove 632360 from running list";
+
+describe("parseSessionStart", () => {
+  it("is when the first process of the session started", () => {
+    expect(parseSessionStart([start, child].join("\r\n"), "632360")).toEqual(new Date(2026, 11, 4, 15, 47, 51));
+  });
+
+  it("starts over after the app stopped or the client was restarted", () => {
+    const again = start.replace("15:47:51", "17:00:00");
+    const client = "[2026-12-04 16:33:29] Client version: 1794536281";
+
+    for (const end of [stop, client]) {
+      expect(parseSessionStart([start, end].join("\n"), "632360")).toBeNull();
+      expect(parseSessionStart([start, end, again].join("\n"), "632360")).toEqual(new Date(2026, 11, 4, 17, 0, 0));
+    }
+  });
+
+  it("only looks at the given app", () => {
+    expect(parseSessionStart(start, "63236")).toBeNull();
+    expect(parseSessionStart([start, stop.replace("632360", "730")].join("\n"), "632360")).not.toBeNull();
+  });
+});
+
+describe("parseLastPlayed", () => {
+  const log = ["632360", "730", "999"].map((appId) => stop.replace("632360", appId)).join("\n");
+
+  it("picks the last of the given apps that stopped", () => {
+    expect(parseLastPlayed(log, new Set(["632360", "730", "10"]))).toEqual({
+      appId: "730",
+      at: new Date(2026, 11, 4, 16, 21, 28),
+    });
+  });
+
+  it("is null when none was played", () => {
+    expect(parseLastPlayed(log, new Set(["10"]))).toBeNull();
+  });
+});
