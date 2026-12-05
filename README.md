@@ -41,6 +41,6 @@ Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest
 ## Notes
 
 - App icons are resolved through `api.steamcmd.net` the first time an app is used and remembered afterwards; offline, the small icon from Steam's local cache is used.
-- Account avatars follow what Steam's client notes on this PC when an avatar changes, and the account's public Steam profile for changes made elsewhere; the equipped avatar frame and animated avatar come from Steam's web API. While an account key is visible, Steam is asked about them every 30 seconds, and every 3 seconds about the equipped items of the account in use on this PC.
+- Account avatars follow what Steam's client notes on this PC when an avatar changes, and the account's public Steam profile for changes made elsewhere; the equipped avatar frame and animated avatar come from Steam's web API. While an account key is visible, Steam is asked about the avatar every 30 seconds and about the equipped items every 10 seconds.
 - While a game runs and Now playing is visible, the account's public Steam mini profile is read every 10 seconds for the game's status. An account that hides its game details shows none.
 - This project is not affiliated with or endorsed by Valve.
