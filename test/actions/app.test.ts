@@ -25,6 +25,7 @@ vi.mock("../../src/services/steam-singleton", () => {
     getRunningAppId: async () => steam.runningAppId,
     getAppIconBase64: async () => "data:image/png;base64,icon",
     launchApp: async (id: string) => void steam.launched.push(id),
+    openAppNews: async (id: string) => void steam.opened.push(`news ${id}`),
     openAppStore: async (id: string) => void steam.opened.push(id),
     getDownloadProgress: async () => null,
     closeApp: async (id: string) => {
@@ -66,7 +67,7 @@ const appear = () => app.onWillAppear(event() as WillAppearEvent<Settings>);
 beforeEach(async () => {
   vi.useFakeTimers();
   Object.assign(steam, { runningAppId: 1, closes: true, launched: [], closed: [], opened: [] });
-  settings = { id: "1", name: "Game" };
+  settings = { id: "1", name: "Game", doublePress: { action: "none" } };
   keys.splice(0, keys.length, key);
   images = [];
   alerts = 0;
@@ -149,7 +150,7 @@ it("shows an alert when the app could not be asked to close", async () => {
 });
 
 it("tells a press from a double press", async () => {
-  settings.doublePress = { action: "store" };
+  delete settings.doublePress; // opens the news by default
 
   await press();
   await release();
@@ -164,7 +165,7 @@ it("tells a press from a double press", async () => {
   await release();
   await vi.advanceTimersByTimeAsync(1000);
   expect(steam.launched).toEqual(["1"]);
-  expect(steam.opened).toEqual(["1"]);
+  expect(steam.opened).toEqual(["news 1"]);
 });
 
 it("does any other hold action after half a second", async () => {
@@ -186,7 +187,13 @@ it("keeps what a key set up before gestures did", async () => {
 
   settings = { id: "1", name: "Game", actionMode: "store" } as Settings;
   await appear();
-  expect(settings).toEqual({ id: "1", name: "Game", press: { action: "store" }, hold: { action: "none" } });
+  expect(settings).toEqual({
+    id: "1",
+    name: "Game",
+    press: { action: "store" },
+    doublePress: { action: "none" },
+    hold: { action: "none" },
+  });
 
   await press();
   expect(steam.opened).toEqual(["1"]);
