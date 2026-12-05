@@ -36,7 +36,7 @@ npx streamdeck link com.humhunch.superior-steam.sdPlugin
 
 ## Releasing
 
-Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest version to `0.2.0.0`, and publishes a GitHub Release with the `.streamDeckPlugin` file.
+Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest version to `0.2.0.0` (a fourth number in the tag, as in `v0.2.0.1`, is kept), and publishes a GitHub Release with the `.streamDeckPlugin` file.
 
 ## Notes
 

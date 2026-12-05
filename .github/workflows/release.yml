@@ -30,10 +30,13 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Stream Deck versions have four parts: tag v0.2.0 becomes 0.2.0.0.
+      # Stream Deck versions have four parts: tag v0.2.0 becomes 0.2.0.0, v0.2.0.1 stays as it is.
       - name: Pack plugin
         shell: bash
-        run: npx streamdeck pack com.humhunch.superior-steam.sdPlugin --output dist --force --version "${GITHUB_REF_NAME#v}.0"
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ $version == *.*.*.* ]] || version="$version.0"
+          npx streamdeck pack com.humhunch.superior-steam.sdPlugin --output dist --force --version "$version"
 
       - name: Publish GitHub Release
         shell: bash
