@@ -85,7 +85,7 @@ export class NowPlaying extends SingletonAction {
     }
 
     const appIds = new Set(steam.getInstalledApps().map((app) => String(app.id)));
-    const last = await readLastPlayed(steam.getProcessLogPath(), appIds);
+    const last = await readLastPlayed(steam.getProcessLogPath(), steam.getConnectionLogPath(), appIds);
     const name = last && (await this.appName(steam, last.appId));
     if (!last || !name) return { type: "idle", lastPlayed: null };
 

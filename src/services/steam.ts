@@ -15,6 +15,15 @@ import { SteamCMD } from "./steam-cmd";
 
 const STEAM_REGISTRY_KEY = "HKCU\\Software\\Valve\\Steam";
 
+// How long a launch waits for Steam to sign in as another account (the user may have
+// to confirm it on their phone), and how often it looks.
+const SIGN_IN_TIMEOUT_MS = 180000;
+const SIGN_IN_CHECK_MS = 1000;
+
+// Counts what was asked of Steam, so that a launch still waiting for an account to sign
+// in gives way to anything asked later. Outlives a `Steam`, which is read anew when Steam starts.
+let latestRequest = 0;
+
 /**
  * Split a command line into arguments; double quotes keep an argument with spaces together.
  */
@@ -326,9 +335,9 @@ class SteamProtocol {
   // Steam control
   /**
    * Start Steam, optionally signed in as one of the accounts remembered on this PC.
-   * Switching account restarts Steam. `extraArguments` are passed on to steam.exe.
+   * Switching account restarts Steam.
    */
-  async startSteam(accountName?: string, extraArguments: string[] = []): Promise<void> {
+  async startSteam(accountName?: string): Promise<void> {
     if (accountName) {
       streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam as user '${accountName}'...`);
 
@@ -344,7 +353,9 @@ class SteamProtocol {
         }
       }
 
-      await this.runSteam(["-login", accountName, ...extraArguments]);
+      // Nothing may follow the account: Steam would take it for the password, forget
+      // the remembered sign-in and ask for Steam Guard.
+      await this.runSteam(["-login", accountName]);
     } else {
       streamDeck.logger.info(`${SteamProtocol.debugPrefix} Starting Steam...`);
       await open(this.steamExe, { wait: false });
@@ -550,6 +561,13 @@ export class Steam {
   }
 
   /**
+   * Log in which Steam reports which account signs in.
+   */
+  getConnectionLogPath(): string {
+    return path.join(this.registry.steamPath, "logs", "connection_log.txt");
+  }
+
+  /**
    * Log in which Steam reports apps needing, getting and finishing updates.
    */
   getContentLogPath(): string {
@@ -614,6 +632,7 @@ export class Steam {
 
   // Steam control
   async startSteam(accountName?: string): Promise<void> {
+    latestRequest++;
     await this.protocol.startSteam(accountName);
   }
 
@@ -664,12 +683,32 @@ export class Steam {
    * as that account first.
    */
   async launchApp(id: string, params?: string, accountName?: string): Promise<void> {
+    const request = ++latestRequest;
     if (accountName && !(await this.isSignedInAs(accountName))) {
-      await this.protocol.startSteam(accountName, ["-applaunch", id, ...splitArguments(params ?? "")]);
-      return;
+      await this.protocol.startSteam(accountName);
+      if (!(await this.waitForSignIn(accountName, request))) return;
     }
 
     await this.protocol.launchApp(id, params);
+  }
+
+  /**
+   * Wait until Steam is signed in as the given account; the user may have to confirm
+   * it first. Resolves to `false` when something else was started meanwhile.
+   */
+  private async waitForSignIn(accountName: string, request: number): Promise<boolean> {
+    const user = this.getLoggedInUsers().find((u) => u.accountName.toLowerCase() === accountName.toLowerCase());
+    if (!user) throw new Error(`Account '${accountName}' is not remembered on this PC`);
+
+    const accountId = Number(BigInt(user.steamId64) & 0xffffffffn);
+    const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
+    while (request === latestRequest) {
+      if ((await this.getActiveAccountId()) === accountId) return request === latestRequest;
+      if (Date.now() >= deadline) throw new Error(`Steam did not sign in as '${accountName}'`);
+
+      await new Promise((resolve) => setTimeout(resolve, SIGN_IN_CHECK_MS));
+    }
+    return false;
   }
 
   /**

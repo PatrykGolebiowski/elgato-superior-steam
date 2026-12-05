@@ -32,6 +32,7 @@ vi.mock("../../src/services/steam-singleton", () => {
     getAppById: (id: string) => (names[id] ? { name: names[id] } : undefined),
     getAppIconBase64: async () => null,
     getProcessLogPath: () => steam.log,
+    getConnectionLogPath: () => `${steam.log}.missing`,
     getActiveAccountId: async () => 7,
     getInstalledApps: () => [{ id: 1 }, { id: 2 }],
   };
