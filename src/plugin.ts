@@ -4,6 +4,7 @@ import { BigPicture } from "./actions/big-picture";
 import { LaunchAccount } from "./actions/launch-account";
 import { App } from "./actions/app";
 import { NowPlaying } from "./actions/now-playing";
+import { Recording } from "./actions/recording";
 import { SteamCMD } from "./services/steam-cmd";
 import { AppUpdateState, parseContentLogLine, parseDepotChunksLine } from "./services/steam-content";
 import { LogFollower, SteamLogWatcher } from "./services/steam-log";
@@ -31,11 +32,13 @@ const appAction = new App();
 const bigPictureAction = new BigPicture();
 const launchAccountAction = new LaunchAccount();
 const nowPlayingAction = new NowPlaying();
+const recordingAction = new Recording();
 
 streamDeck.actions.registerAction(bigPictureAction);
 streamDeck.actions.registerAction(appAction);
 streamDeck.actions.registerAction(launchAccountAction);
 streamDeck.actions.registerAction(nowPlayingAction);
+streamDeck.actions.registerAction(recordingAction);
 
 async function refreshAllIcons(steamRunning: boolean): Promise<void> {
   await Promise.all([
@@ -43,6 +46,7 @@ async function refreshAllIcons(steamRunning: boolean): Promise<void> {
     bigPictureAction.refresh(steamRunning),
     launchAccountAction.refresh(steamRunning),
     nowPlayingAction.update(),
+    recordingAction.refresh(steamRunning),
   ]);
 }
 
@@ -106,6 +110,18 @@ function watchContentLog(file: string): void {
   contentLogFollower.start();
 }
 
+let streamingLogFollower: LogFollower | null = null;
+
+/**
+ * Follow Steam's streaming log, so recording keys show Steam recording and saving clips.
+ */
+function watchStreamingLog(file: string): void {
+  streamingLogFollower?.stop();
+
+  streamingLogFollower = new LogFollower(file, (lines) => void recordingAction.logged(lines));
+  streamingLogFollower.start();
+}
+
 streamDeck.system.onApplicationDidLaunch(async () => {
   if (getSteamRunning()) return;
 
@@ -151,6 +167,7 @@ streamDeck
     if (steam) {
       watchSteamLog(steam.getProcessLogPath());
       watchContentLog(steam.getContentLogPath());
+      watchStreamingLog(steam.getStreamingLogPath());
     }
 
     setSteamRunning(steamRunning);

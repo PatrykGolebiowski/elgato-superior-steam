@@ -1,0 +1,150 @@
+<!doctype html>
+<html>
+  <head lang="en">
+    <meta charset="utf-8" />
+    <script src="shared/sdpi-components.js"></script>
+    <style>
+      /* Like the keys of Stream Deck's own Key Logic: a key with its gesture below. */
+      .gestures {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        font:
+          11px "Segoe UI",
+          sans-serif;
+      }
+      .gestures button {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 0;
+        border: 0;
+        background: none;
+        color: #969696;
+        font: inherit;
+        cursor: pointer;
+      }
+      .gestures span {
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        width: 60px;
+        height: 60px;
+        border: 3px solid #464646;
+        border-radius: 14px;
+        background: #000;
+      }
+      .gestures button:hover span {
+        border-color: #6e6e6e;
+      }
+      .gestures button[aria-pressed="true"] {
+        color: #fff;
+      }
+      .gestures button[aria-pressed="true"] span {
+        border-color: #0078ff;
+      }
+      .gestures svg {
+        width: 30px;
+        height: 30px;
+        fill: none;
+        stroke: #fff;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .gestures .unused svg {
+        stroke: #5a5a5a;
+      }
+      .hint {
+        color: #969696;
+        font:
+          11px/1.4 "Segoe UI",
+          sans-serif;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <sdpi-item label="Gesture">
+      <div class="gestures"></div>
+    </sdpi-item>
+    <div id="panels"></div>
+    <sdpi-item>
+      <div class="hint">
+        Steam can only be told to record through its hotkeys (Settings › Game Recording), so the key presses them. They
+        reach the game while it is the window in front.
+      </div>
+    </sdpi-item>
+
+    <script>
+      // Keep the default actions in step with src/actions/recording.ts.
+      const gestures = [
+        { id: "press", label: "Press", action: "clip" },
+        { id: "doublePress", label: "Double press", action: "marker" },
+        { id: "hold", label: "Hold", action: "openRecording" },
+      ];
+      const actions = {
+        clip: ["Start/stop a clip", '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/>'],
+        marker: ["Add a timeline marker", '<path d="M7 21V4M7 4h10l-2 4 2 4H7"/>'],
+        instantClip: ["Save an instant clip", '<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>'],
+        openRecording: ["Open the game's recording", '<path d="M4 6h16v12H4zM10 9.5v5l4.5-2.5z"/>'],
+        openMedia: ["Open clips and screenshots", '<path d="M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4"/>'],
+        none: ["Nothing", '<path d="M7 12h10"/>'],
+      };
+
+      /** What is worth knowing about a gesture set to an action. */
+      function hintFor(gesture, action) {
+        if (action === "clip")
+          return "Recording in the background, the first press starts a clip and the second saves it. Otherwise it starts and stops a recording.";
+        if (action === "instantClip") return "Needs a hotkey for instant clips in Steam's Game Recording settings.";
+        if (gesture === "doublePress" && action !== "none") return "A single press now waits briefly for a second one.";
+        return "";
+      }
+
+      const keys = document.querySelector(".gestures");
+      const panels = document.getElementById("panels");
+
+      for (const gesture of gestures) {
+        const key = document.createElement("button");
+        key.type = "button";
+        keys.append(key);
+
+        const panel = document.createElement("div");
+        panel.innerHTML = `
+          <sdpi-item label="Action">
+            <sdpi-select class="action" setting="${gesture.id}.action" default="${gesture.action}"></sdpi-select>
+          </sdpi-item>
+          <sdpi-item class="note"><div class="hint"></div></sdpi-item>`;
+        panels.append(panel);
+
+        // Added now that the select is on the page: it does not notice options it starts with.
+        const select = panel.querySelector(".action");
+        for (const [value, [label]] of Object.entries(actions)) select.append(new Option(label, value));
+
+        const update = () => {
+          const action = select.value || gesture.action;
+          const [label, icon] = actions[action] ?? actions.none;
+          key.innerHTML = `<span><svg viewBox="0 0 24 24">${icon}</svg></span>${gesture.label}`;
+          key.title = `${gesture.label}: ${label}`;
+          key.classList.toggle("unused", action === "none");
+
+          const hint = hintFor(gesture.id, action);
+          panel.querySelector(".hint").textContent = hint;
+          panel.querySelector(".note").hidden = !hint;
+        };
+        // sdpi components fire "valuechange" for user input and when settings load.
+        select.addEventListener("valuechange", update);
+        update();
+
+        gesture.show = (shown) => {
+          key.setAttribute("aria-pressed", String(shown));
+          panel.hidden = !shown;
+        };
+        key.addEventListener("click", () => gestures.forEach((other) => other.show(other === gesture)));
+      }
+      gestures.forEach((gesture, index) => gesture.show(index === 0));
+    </script>
+  </body>
+</html>
