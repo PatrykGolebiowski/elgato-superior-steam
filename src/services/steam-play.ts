@@ -1,5 +1,7 @@
 import fs from "fs/promises";
 
+import { fromRunningListId, runningListId } from "./steam-shortcuts";
+
 const linePattern = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\] (.*)$/;
 
 function parseTime(parts: string[]): Date {
@@ -15,13 +17,14 @@ function parseTime(parts: string[]): Date {
  */
 export function parseSessionStart(log: string, appId: string): Date | null {
   let start: Date | null = null;
+  const removed = `Remove ${runningListId(appId)} from running list`;
 
   for (const line of log.split(/\r?\n/)) {
     const match = linePattern.exec(line);
     if (!match) continue;
 
     const message = match[7];
-    if (message === `Remove ${appId} from running list` || message.startsWith("Client version:")) {
+    if (message === removed || message.startsWith("Client version:")) {
       start = null;
     } else if (!start && message.startsWith(`AppID ${appId} adding PID `)) {
       start = parseTime(match.slice(1, 7));
@@ -48,12 +51,13 @@ export async function readSessionStart(file: string, appId: string): Promise<Dat
  */
 export function parseTrackedPids(log: string, appId: string): number[] {
   const pids = new Set<number>();
+  const removed = `Remove ${runningListId(appId)} from running list`;
 
   for (const line of log.split(/\r?\n/)) {
     const message = linePattern.exec(line)?.[7];
     if (!message) continue;
 
-    if (message === `Remove ${appId} from running list` || message.startsWith("Client version:")) {
+    if (message === removed || message.startsWith("Client version:")) {
       pids.clear();
       continue;
     }
@@ -76,6 +80,52 @@ export async function readTrackedPids(file: string, appId: string): Promise<numb
     return parseTrackedPids(await fs.readFile(file, "utf8"), appId);
   } catch {
     return [];
+  }
+}
+
+/**
+ * The apps Steam is running right now according to `gameprocess_log.txt`: those with
+ * a process it still tracks. Non-Steam games go by their game ID.
+ */
+export function parseRunningApps(log: string): Set<string> {
+  const pids = new Map<string, Set<number>>();
+
+  for (const line of log.split(/\r?\n/)) {
+    const message = linePattern.exec(line)?.[7];
+    if (!message) continue;
+
+    if (message.startsWith("Client version:")) {
+      pids.clear();
+      continue;
+    }
+
+    const removed = /^Remove (-?\d+) from running list$/.exec(message);
+    if (removed) {
+      pids.delete(fromRunningListId(removed[1]));
+      continue;
+    }
+
+    const change = /^AppID (\d+) (adding|no longer tracking) PID (\d+)\b/.exec(message);
+    if (!change) continue;
+
+    const app = pids.get(change[1]) ?? new Set<number>();
+    if (change[2] === "adding") app.add(Number(change[3]));
+    else app.delete(Number(change[3]));
+    if (app.size > 0) pids.set(change[1], app);
+    else pids.delete(change[1]);
+  }
+
+  return new Set(pids.keys());
+}
+
+/**
+ * Like `parseRunningApps`, from the log file; empty when it cannot be read.
+ */
+export async function readRunningApps(file: string): Promise<Set<string>> {
+  try {
+    return parseRunningApps(await fs.readFile(file, "utf8"));
+  } catch {
+    return new Set();
   }
 }
 
@@ -116,7 +166,8 @@ export function parseLastPlayed(
 
   for (const line of log.split(/\r?\n/)) {
     const match = linePattern.exec(line);
-    const appId = /^Remove (\d+) from running list$/.exec(match?.[7] ?? "")?.[1];
+    const removed = /^Remove (-?\d+) from running list$/.exec(match?.[7] ?? "")?.[1];
+    const appId = removed && fromRunningListId(removed);
     if (!match || !appId || !appIds.has(appId)) continue;
 
     const at = parseTime(match.slice(1, 7));

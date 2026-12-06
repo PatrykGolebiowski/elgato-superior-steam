@@ -5,6 +5,7 @@ import { InfobarState, InfobarView, infobarView } from "../services/infobar";
 import type { Steam } from "../services/steam";
 import { readLastPlayed, readSessionStart } from "../services/steam-play";
 import { getSteamRunning, reloadSteam, tryGetSteam } from "../services/steam-singleton";
+import { isShortcutId } from "../services/steam-shortcuts";
 
 // How often the clock, the session time and the download progress are looked at.
 const TICK_INTERVAL_MS = 1000;
@@ -53,7 +54,7 @@ export class NowPlaying extends SingletonAction {
     const steam = getSteamRunning() ? await tryGetSteam() : null;
     if (!steam) return { type: "idle", lastPlayed: null };
 
-    const runningAppId = String(await steam.getRunningAppId());
+    const runningAppId = await steam.getRunningAppId();
     if (runningAppId !== "0") {
       const name = (await this.appName(steam, runningAppId)) ?? "Now playing";
       const icon = await steam.getAppIconBase64(runningAppId);
@@ -84,7 +85,10 @@ export class NowPlaying extends SingletonAction {
       };
     }
 
-    const appIds = new Set(steam.getInstalledApps().map((app) => String(app.id)));
+    const appIds = new Set([
+      ...steam.getInstalledApps().map((app) => String(app.id)),
+      ...steam.getShortcuts().map((shortcut) => shortcut.gameId),
+    ]);
     const last = await readLastPlayed(steam.getProcessLogPath(), steam.getConnectionLogPath(), appIds);
     const name = last && (await this.appName(steam, last.appId));
     if (!last || !name) return { type: "idle", lastPlayed: null };
@@ -109,7 +113,8 @@ export class NowPlaying extends SingletonAction {
    */
   private async checkStatus(): Promise<void> {
     const { state } = this;
-    if (state.type !== "playing" || state.accountId === 0) return;
+    // A non-Steam game has no status on the profile.
+    if (state.type !== "playing" || state.accountId === 0 || isShortcutId(state.appId)) return;
     if (Date.now() - this.statusChecked < STATUS_INTERVAL_MS) return;
     this.statusChecked = Date.now();
 

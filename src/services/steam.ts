@@ -8,7 +8,9 @@ import UPNG from "upng-js";
 
 import { AppUpdateState, readContentLog, readDownloadProgress, updateStateFromFlags } from "./steam-content";
 import { readBigPictureState } from "./steam-log";
-import { readTrackedPids } from "./steam-play";
+import { readExeIcon } from "./exe-icon";
+import { readRunningApps, readTrackedPids } from "./steam-play";
+import { isShortcutId, readShortcuts, SteamShortcut } from "./steam-shortcuts";
 import { closeProcess, isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
@@ -39,6 +41,24 @@ export function splitArguments(commandLine: string): string[] {
  */
 export function escapeArgument(arg: string): string {
   return arg.replace(/\\+$/, "$&$&").replace(/[`$]/g, "`$&");
+}
+
+/**
+ * The largest picture of an .ico file, as a PNG data URI; `null` when it has none.
+ */
+function icoToPngDataUri(ico: Buffer): string | null {
+  const images = decodeIco(new Uint8Array(ico));
+  if (images.length === 0) return null;
+
+  const largest = images.reduce((max, img) => (img.width > max.width ? img : max));
+  streamDeck.logger.debug(`[SteamLibrary] Using ${largest.width}x${largest.height} ${largest.type.toUpperCase()} icon`);
+
+  // A PNG picture is stored as it is; any other is raw RGBA pixels.
+  const png =
+    largest.type === "png"
+      ? largest.data
+      : new Uint8Array(UPNG.encode([new Uint8Array(largest.data).buffer], largest.width, largest.height, 0));
+  return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
 }
 
 class SteamUserRegistry {
@@ -103,6 +123,7 @@ class SteamLibrary {
 
   private _folders: SteamLibraryFolders[] = [];
   private _installedApps: SteamApp[] = [];
+  private _shortcuts: SteamShortcut[] = [];
   private _steamPath: string = "";
   private _steam_cmd: SteamCMD;
 
@@ -124,6 +145,8 @@ class SteamLibrary {
     this._steamPath = steamPath;
     this._folders = await this.parseLibraryVDF(steamPath);
     this._installedApps = await this.parseGameVDF(this._folders);
+    this._shortcuts = await readShortcuts(steamPath);
+    streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Found ${this._shortcuts.length} non-Steam games`);
   }
 
   // Getters
@@ -133,6 +156,11 @@ class SteamLibrary {
 
   get installedApps(): SteamApp[] {
     return this._installedApps.filter((app) => !SteamLibrary.appExceptions.has(app.id));
+  }
+
+  /** Non-Steam games added to Steam, on any account. */
+  get shortcuts(): SteamShortcut[] {
+    return this._shortcuts;
   }
 
   async getAppIconBase64(appId: string): Promise<string | null> {
@@ -145,6 +173,13 @@ class SteamLibrary {
     const cached = SteamLibrary.iconCache.get(appId);
     if (cached) {
       return cached;
+    }
+
+    if (isShortcutId(appId)) {
+      const shortcut = this._shortcuts.find((s) => s.gameId === appId);
+      const icon = shortcut && (await this.readShortcutIcon(shortcut));
+      if (icon) SteamLibrary.iconCache.set(appId, icon);
+      return icon || null;
     }
 
     const clientIconHash = await this._steam_cmd.getClientIcon(appId);
@@ -197,40 +232,38 @@ class SteamLibrary {
 
       streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Reading icon from: ${icoPath}`);
 
-      const icoBuffer = await fs.readFile(icoPath);
-
-      // Decode ICO and find the largest image
-      const images = decodeIco(new Uint8Array(icoBuffer));
-
-      if (images.length === 0) {
-        streamDeck.logger.warn(`${SteamLibrary.debugPrefix} No icons found for app ${appId}`);
-        return null;
-      }
-
-      // Find the largest image (prefer PNG, but accept BMP)
-      const largest = images.reduce((max, img) => (img.width > max.width ? img : max));
-
-      streamDeck.logger.debug(
-        `${SteamLibrary.debugPrefix} Using ${largest.width}x${largest.height} ${largest.type.toUpperCase()} icon`,
-      );
-
-      let pngData: Uint8Array;
-      if (largest.type === "png") {
-        // PNG data is already encoded
-        pngData = largest.data;
-      } else {
-        // BMP data is raw RGBA pixels - encode to PNG
-        const rgba = new Uint8Array(largest.data);
-        const encoded = UPNG.encode([rgba.buffer], largest.width, largest.height, 0);
-        pngData = new Uint8Array(encoded);
-      }
-
-      const base64 = Buffer.from(pngData).toString("base64");
-      return `data:image/png;base64,${base64}`;
+      const icon = icoToPngDataUri(await fs.readFile(icoPath));
+      if (!icon) streamDeck.logger.warn(`${SteamLibrary.debugPrefix} No icons found for app ${appId}`);
+      return icon;
     } catch (error) {
       streamDeck.logger.warn(`${SteamLibrary.debugPrefix} Error getting app icon: ${error}`);
       return null;
     }
+  }
+
+  /**
+   * The icon of a non-Steam game: the picture chosen for it in Steam, else the icon
+   * of its program.
+   */
+  private async readShortcutIcon(shortcut: SteamShortcut): Promise<string | null> {
+    for (const file of [shortcut.icon, shortcut.exe]) {
+      if (!file) continue;
+
+      try {
+        const extension = path.extname(file).toLowerCase();
+        if (extension === ".png" || extension === ".jpg" || extension === ".jpeg") {
+          const type = extension === ".png" ? "png" : "jpeg";
+          return `data:image/${type};base64,${await fs.readFile(file, "base64")}`;
+        }
+
+        const ico = extension === ".ico" ? await fs.readFile(file) : await readExeIcon(file);
+        const icon = ico && icoToPngDataUri(ico);
+        if (icon) return icon;
+      } catch (error) {
+        streamDeck.logger.debug(`${SteamLibrary.debugPrefix} No icon in ${file}: ${error}`);
+      }
+    }
+    return null;
   }
 
   private async parseLibraryVDF(steamPath: string): Promise<SteamLibraryFolders[]> {
@@ -396,6 +429,10 @@ class SteamProtocol {
 
     // Not a link: `steam://launch` drops parameters, and `steam://run` asks about them every time.
     await this.runSteam(["-applaunch", id, ...args]);
+  }
+
+  async launchShortcut(gameId: string): Promise<void> {
+    await open(`steam://rungameid/${gameId}`);
   }
 
   async openAppNews(id: string): Promise<void> {
@@ -625,6 +662,11 @@ export class Steam {
     return this.library.installedApps;
   }
 
+  /** Non-Steam games added to Steam ("Add a Non-Steam Game"), on any account. */
+  getShortcuts(): SteamShortcut[] {
+    return this.library.shortcuts;
+  }
+
   // Users
   getLoggedInUsers(): SteamUser[] {
     return this.users.loggedInUsers;
@@ -645,12 +687,20 @@ export class Steam {
   }
 
   /**
-   * ID of the app Steam is currently running, or `0` when none is.
+   * ID of the app Steam is currently running, or `"0"` when none is. A non-Steam game
+   * goes by its game ID (see `SteamShortcut`).
    */
-  async getRunningAppId(): Promise<number> {
+  async getRunningAppId(): Promise<string> {
     const registry = await readRegistryKey(STEAM_REGISTRY_KEY);
-    const appId = registry?.RunningAppID;
-    return typeof appId === "number" ? appId : 0;
+    const appId = typeof registry?.RunningAppID === "number" ? registry.RunningAppID : 0;
+    const shortcuts = this.getShortcuts();
+    if (appId !== 0) return shortcuts.find((s) => s.appId === appId)?.gameId ?? String(appId);
+    if (shortcuts.length === 0) return "0";
+
+    // Steam keeps the running app in the registry only for its own games; for a
+    // non-Steam game it is in its log.
+    const running = await readRunningApps(this.getProcessLogPath());
+    return shortcuts.find((s) => running.has(s.gameId))?.gameId ?? "0";
   }
 
   /**
@@ -689,7 +739,13 @@ export class Steam {
       if (!(await this.waitForSignIn(accountName, request))) return;
     }
 
-    await this.protocol.launchApp(id, params);
+    if (isShortcutId(id)) {
+      // Steam starts a non-Steam game with the launch options set for it in Steam.
+      if (params?.trim()) streamDeck.logger.warn(`${Steam.debugPrefix} Ignoring parameters for non-Steam game ${id}`);
+      await this.protocol.launchShortcut(id);
+    } else {
+      await this.protocol.launchApp(id, params);
+    }
   }
 
   /**
@@ -717,7 +773,7 @@ export class Steam {
    */
   async closeApp(id: string): Promise<boolean> {
     // Asked again right before: process IDs of an app that is gone may belong to something else.
-    if (String(await this.getRunningAppId()) !== id) return false;
+    if ((await this.getRunningAppId()) !== id) return false;
 
     const pids = await readTrackedPids(this.getProcessLogPath(), id);
     const closed = await Promise.all(pids.map((pid) => closeProcess(pid)));
@@ -762,7 +818,8 @@ export class Steam {
   }
 
   // Library - App lookup
-  getAppById(appId: string): SteamApp | undefined {
+  getAppById(appId: string): SteamApp | SteamShortcut | undefined {
+    if (isShortcutId(appId)) return this.library.shortcuts.find((s) => s.gameId === appId);
     return this.library.installedApps.find((a) => a.id.toString() === appId);
   }
 }

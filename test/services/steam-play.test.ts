@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { parseLastPlayed, parseSessionStart, parseSignIns, parseTrackedPids } from "../../src/services/steam-play";
+import {
+  parseLastPlayed,
+  parseRunningApps,
+  parseSessionStart,
+  parseSignIns,
+  parseTrackedPids,
+} from "../../src/services/steam-play";
 
 const start = '[2026-12-04 15:47:51] AppID 632360 adding PID 29864 as a tracked process ""C:\\Games\\Game.exe""';
 const child = "[2026-12-04 15:48:30] AppID 632360 adding PID 23560 as a tracked process";
@@ -71,5 +77,32 @@ describe("parseLastPlayed", () => {
 
   it("is null when none was played", () => {
     expect(parseLastPlayed(log, new Set(["10"]))).toBeNull();
+  });
+});
+
+describe("non-Steam games", () => {
+  const gameId = "11178230176938983424";
+  const started = `[2026-12-06 15:01:29] AppID ${gameId} adding PID 8580 as a tracked process ""C:/Game.exe""`;
+  const ended = `[2026-12-06 15:04:39] AppID ${gameId} no longer tracking PID 8580, exit code 0`;
+  const removed = "[2026-12-06 15:04:39] Remove -1692332769 from running list";
+
+  it("are running while Steam tracks a process of theirs", () => {
+    expect(parseRunningApps([start, started].join("\n"))).toEqual(new Set(["632360", gameId]));
+    expect(parseRunningApps([start, started, ended, removed].join("\n"))).toEqual(new Set(["632360"]));
+    expect(parseRunningApps([start, stop].join("\n"))).toEqual(new Set());
+    expect(parseRunningApps([started, "[2026-12-06 16:00:00] Client version: 1"].join("\n"))).toEqual(new Set());
+  });
+
+  it("end their session when Steam removes them by their signed ID", () => {
+    expect(parseSessionStart(started, gameId)).toEqual(new Date(2026, 11, 6, 15, 1, 29));
+    expect(parseSessionStart([started, removed].join("\n"), gameId)).toBeNull();
+    expect(parseTrackedPids([started, removed].join("\n"), gameId)).toEqual([]);
+  });
+
+  it("count as played last", () => {
+    expect(parseLastPlayed([stop, removed].join("\n"), new Set(["632360", gameId]))).toEqual({
+      appId: gameId,
+      at: new Date(2026, 11, 6, 15, 4, 39),
+    });
   });
 });

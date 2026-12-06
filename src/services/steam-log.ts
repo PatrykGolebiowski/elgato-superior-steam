@@ -1,5 +1,7 @@
 import fs from "fs/promises";
 
+import { fromRunningListId } from "./steam-shortcuts";
+
 /**
  * Something Steam reported in `logs/gameprocess_log.txt`.
  *
@@ -13,7 +15,8 @@ export type SteamLogEvent = { type: "uiMode"; bigPicture: boolean } | { type: "a
 const BIG_PICTURE_UI_MODE = 4;
 
 const uiModePattern = /\bUI mode \(\d+->(\d+)\)/;
-const stoppedPattern = /\bRemove (\d+) from running list\b/;
+// A non-Steam game is removed by its app ID as a signed number.
+const stoppedPattern = /\bRemove (-?\d+) from running list\b/;
 const appsPattern = /\bAppID \d+ (?:adding PID|no longer tracking PID)\b/;
 
 /**
@@ -31,7 +34,7 @@ export function parseSteamLogLine(line: string): SteamLogEvent | null {
 
   const stopped = stoppedPattern.exec(line);
   if (stopped) {
-    return { type: "apps", stoppedAppIds: [stopped[1]] };
+    return { type: "apps", stoppedAppIds: [fromRunningListId(stopped[1])] };
   }
 
   if (appsPattern.test(line)) {
