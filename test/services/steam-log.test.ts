@@ -39,6 +39,11 @@ describe("parseSteamLogLine", () => {
       type: "apps",
       stoppedAppIds: ["632360"],
     });
+    // A non-Steam game is removed by its signed app ID, and reported by its game ID.
+    expect(parseSteamLogLine("[2026-12-06 15:04:39] Remove -1692332769 from running list")).toEqual({
+      type: "apps",
+      stoppedAppIds: ["11178230176938983424"],
+    });
   });
 
   it("ignores everything else", () => {

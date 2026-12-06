@@ -26,7 +26,7 @@ vi.mock("@elgato/streamdeck", () => ({
 vi.mock("../../src/services/steam-singleton", () => {
   const names: Record<string, string> = { "1": "First Game", "2": "Second Game" };
   const instance = {
-    getRunningAppId: async () => steam.appId,
+    getRunningAppId: async () => String(steam.appId),
     getUpdateStates: async () => ({ states: steam.updates, depotChunks: new Map() }),
     getDownloadProgress: async () => steam.progress,
     getAppById: (id: string) => (names[id] ? { name: names[id] } : undefined),
@@ -35,6 +35,7 @@ vi.mock("../../src/services/steam-singleton", () => {
     getConnectionLogPath: () => `${steam.log}.missing`,
     getActiveAccountId: async () => 7,
     getInstalledApps: () => [{ id: 1 }, { id: 2 }],
+    getShortcuts: () => [],
   };
   return {
     tryGetSteam: async () => instance,

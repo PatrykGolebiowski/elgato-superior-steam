@@ -111,8 +111,17 @@
         none: ["Nothing", '<path d="M7 12h10"/>'],
       };
 
+      // Keep in step with SHORTCUT_ACTIONS in src/actions/app.ts.
+      const shortcutActions = ["launch", "close", "none"];
+
+      /** Whether the chosen app is a non-Steam game: those go by an ID above 32 bits. */
+      function isShortcut() {
+        return /^\d{11,}$/.test(app.value ?? "");
+      }
+
       /** What is worth knowing about a gesture set to an action. */
       function hintFor(gesture, action) {
+        if (isShortcut() && !shortcutActions.includes(action)) return "Steam has no such page for a non-Steam game.";
         if (gesture === "hold" && action === "close") return "Hold for two seconds while the game is running.";
         if (gesture === "doublePress" && action !== "none") return "A single press now waits briefly for a second one.";
         return "";
@@ -120,6 +129,7 @@
 
       const keys = document.querySelector(".gestures");
       const settings = document.getElementById("settings");
+      const app = document.getElementById("app");
 
       for (const gesture of gestures) {
         const key = document.createElement("button");
@@ -133,7 +143,7 @@
           </sdpi-item>
           <sdpi-item class="note"><div class="hint"></div></sdpi-item>
           <div class="launch">
-            <sdpi-item label="Parameters">
+            <sdpi-item class="params" label="Parameters">
               <sdpi-textfield setting="${gesture.id}.params" placeholder="Optional launch parameters"></sdpi-textfield>
             </sdpi-item>
             <sdpi-item label="Account">
@@ -156,14 +166,17 @@
           const [label, icon] = actions[action] ?? actions.none;
           key.innerHTML = `<span><svg viewBox="0 0 24 24">${icon}</svg></span>${gesture.label}`;
           key.title = `${gesture.label}: ${label}`;
-          key.classList.toggle("unused", action === "none");
+          key.classList.toggle("unused", action === "none" || (isShortcut() && !shortcutActions.includes(action)));
 
           const hint = hintFor(gesture.id, action);
           panel.querySelector(".hint").textContent = hint;
           panel.querySelector(".note").hidden = !hint;
           // Launch parameters and the account only apply to "Launch".
           panel.querySelector(".launch").hidden = action !== "launch";
+          // A non-Steam game starts with the launch options set for it in Steam.
+          panel.querySelector(".params").hidden = isShortcut();
         };
+        gesture.update = update;
         // sdpi components fire "valuechange" for user input and when settings load.
         select.addEventListener("valuechange", update);
         update();
@@ -177,8 +190,10 @@
       gestures.forEach((gesture, index) => gesture.show(index === 0));
 
       // Without an app there is nothing to set up yet.
-      const app = document.getElementById("app");
-      app.addEventListener("valuechange", () => (settings.hidden = !app.value));
+      app.addEventListener("valuechange", () => {
+        settings.hidden = !app.value;
+        gestures.forEach((gesture) => gesture.update());
+      });
     </script>
   </body>
 </html>

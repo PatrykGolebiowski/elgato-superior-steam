@@ -15,6 +15,7 @@ import { getSteam, getSteamRunning, reloadSteam, tryGetSteam } from "../services
 import { compositeAppIcon } from "../services/image-compositor";
 import type { Steam } from "../services/steam";
 import type { AppUpdateState } from "../services/steam-content";
+import { isShortcutId } from "../services/steam-shortcuts";
 
 type ActionMode = "launch" | "close" | "news" | "properties" | "store" | "community" | "validate" | "none";
 type Gesture = "press" | "doublePress" | "hold";
@@ -65,8 +66,12 @@ const HOLD_TO_CLOSE_MS = 2000;
 const HOLD_RING_DELAY_MS = 300;
 const HOLD_FRAME_INTERVAL_MS = 100;
 
+// What a key can do with a non-Steam game: Steam has no pages for one.
+const SHORTCUT_ACTIONS = new Set<ActionMode>(["launch", "close", "none"]);
+
 function actionOf(settings: Settings, gesture: Gesture): ActionMode {
-  return settings[gesture]?.action ?? DEFAULT_ACTIONS[gesture];
+  const action = settings[gesture]?.action ?? DEFAULT_ACTIONS[gesture];
+  return isShortcutId(settings.id ?? "") && !SHORTCUT_ACTIONS.has(action) ? "none" : action;
 }
 
 /**
@@ -99,7 +104,8 @@ function upgradeSettings(settings: Settings & OldSettings): Settings | null {
 export class App extends SingletonAction<Settings> {
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
-  private runningAppId = 0;
+  /** App Steam is running, `"0"` when none. */
+  private runningAppId = "0";
 
   // App launched from a key that Steam has not reported as running yet. Steam takes
   // a few seconds to start a game, and the key should not wait for that.
@@ -133,7 +139,7 @@ export class App extends SingletonAction<Settings> {
    * The app to keep in colour: the one Steam runs, else the one being launched.
    */
   private get activeAppId(): string | null {
-    if (this.runningAppId !== 0) return String(this.runningAppId);
+    if (this.runningAppId !== "0") return this.runningAppId;
     return this.launchingAppId;
   }
 
@@ -276,7 +282,7 @@ export class App extends SingletonAction<Settings> {
    */
   private async markLaunching(steam: Steam, appId: string): Promise<void> {
     // Steam is already running an app; it decides what happens, not the key.
-    if (this.runningAppId !== 0) return;
+    if (this.runningAppId !== "0") return;
 
     this.clearLaunching();
     this.launchingAppId = appId;
@@ -345,7 +351,7 @@ export class App extends SingletonAction<Settings> {
       if (runningAppId === this.runningAppId && !force) return;
 
       this.runningAppId = runningAppId;
-      if (runningAppId !== 0) {
+      if (runningAppId !== "0") {
         this.clearLaunching(); // Steam has the final word from here on
       }
       await this.showIcons(steam);
@@ -450,8 +456,8 @@ export class App extends SingletonAction<Settings> {
     if (!steam) return;
 
     // Nothing can be running while Steam is off; the registry may hold a stale ID.
-    this.runningAppId = steamRunning ? await steam.getRunningAppId() : 0;
-    if (this.runningAppId !== 0 || !steamRunning) {
+    this.runningAppId = steamRunning ? await steam.getRunningAppId() : "0";
+    if (this.runningAppId !== "0" || !steamRunning) {
       this.clearLaunching();
     }
 
@@ -489,12 +495,16 @@ export class App extends SingletonAction<Settings> {
       // Reload so newly installed apps / new accounts show up.
       // Always answer, otherwise the property inspector stays on "Loading..."
       const steam = await reloadSteam();
-      const items: DataSourceResult = (steam?.getInstalledApps() ?? [])
-        .map((app) => ({
-          value: String(app.id),
-          label: app.name,
-        }))
-        .sort((a, b) => a.label.localeCompare(b.label));
+      const byName = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
+      const apps = (steam?.getInstalledApps() ?? []).map((app) => ({ value: String(app.id), label: app.name }));
+      const shortcuts = (steam?.getShortcuts() ?? []).map((s) => ({ value: s.gameId, label: s.name }));
+      const items: DataSourceResult =
+        shortcuts.length === 0
+          ? apps.sort(byName)
+          : [
+              { label: "Steam", children: apps.sort(byName) },
+              { label: "Non-Steam games", children: shortcuts.sort(byName) },
+            ];
 
       await streamDeck.ui.sendToPropertyInspector({
         event: "installedApps",
@@ -521,7 +531,7 @@ export class App extends SingletonAction<Settings> {
 
     const hold = actionOf(settings, "hold");
     // There is nothing to close unless the app is running.
-    const canHold = hold === "close" ? String(this.runningAppId) === settings.id : hold !== "none";
+    const canHold = hold === "close" ? this.runningAppId === settings.id : hold !== "none";
     if (ev.payload.isInMultiAction || (!canHold && actionOf(settings, "doublePress") === "none")) {
       await this.run(ev.action, settings, "press"); // it can only be a press: no need to wait
       return;

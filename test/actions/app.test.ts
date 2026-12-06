@@ -3,7 +3,7 @@ import type { KeyDownEvent, KeyUpEvent, WillAppearEvent } from "@elgato/streamde
 
 const keys = vi.hoisted(() => [] as unknown[]);
 const steam = vi.hoisted(() => ({
-  runningAppId: 0,
+  runningAppId: 0 as number | string,
   closes: true,
   launched: [] as string[],
   closed: [] as string[],
@@ -22,7 +22,7 @@ vi.mock("@elgato/streamdeck", () => ({
 
 vi.mock("../../src/services/steam-singleton", () => {
   const instance = {
-    getRunningAppId: async () => steam.runningAppId,
+    getRunningAppId: async () => String(steam.runningAppId),
     getAppIconBase64: async () => "data:image/png;base64,icon",
     launchApp: async (id: string) => void steam.launched.push(id),
     openAppNews: async (id: string) => void steam.opened.push(`news ${id}`),
@@ -197,4 +197,23 @@ it("keeps what a key set up before gestures did", async () => {
 
   await press();
   expect(steam.opened).toEqual(["1"]);
+});
+
+it("launches a non-Steam game at once, as Steam has no pages for one", async () => {
+  const gameId = "11178230176938983424";
+  settings = { id: gameId, name: "Rocket League" }; // double press: news, by default
+  steam.runningAppId = 0;
+  await app.checkRunningApp();
+
+  await press();
+  expect(steam.launched).toEqual([gameId]);
+  await release();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(steam.opened).toEqual([]);
+
+  steam.runningAppId = gameId;
+  await app.checkRunningApp();
+  await press();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(steam.closed).toEqual([gameId]);
 });
