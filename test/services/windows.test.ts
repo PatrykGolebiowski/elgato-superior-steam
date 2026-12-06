@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { closeProcess, isProcessRunning, parseRegExport, readRegistryKey } from "../../src/services/windows";
+import {
+  closeProcess,
+  closeProcessesByImage,
+  isProcessRunning,
+  parseRegExport,
+  readRegistryKey,
+} from "../../src/services/windows";
 
 describe("parseRegExport", () => {
   const sample = [
@@ -60,5 +66,17 @@ describe("closeProcess", () => {
   it("returns false for a process that does not exist", async () => {
     // Process IDs are multiples of four.
     await expect(closeProcess(4294967291)).resolves.toBe(false);
+  });
+});
+
+describe("closeProcessesByImage", () => {
+  it("returns false for a program that is not running", async () => {
+    await expect(closeProcessesByImage("superior-steam-no-such-program.exe")).resolves.toBe(false);
+  });
+
+  it("never takes a pattern or a path", async () => {
+    for (const name of ["*.exe", "C:\\Game\\Game.exe", "Game", 'a".exe']) {
+      await expect(closeProcessesByImage(name)).resolves.toBe(false);
+    }
   });
 });
