@@ -117,3 +117,19 @@ export async function closeProcess(pid: number): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Ask every process of a program (e.g. `RocketLeague.exe`) to close, the way
+ * `closeProcess` does. Resolves to `false` when none could be asked.
+ */
+export async function closeProcessesByImage(imageName: string): Promise<boolean> {
+  // A name only, never a pattern: taskkill would take "*" as one.
+  if (!/^[^\\/:*?"<>|]+\.exe$/i.test(imageName)) return false;
+
+  try {
+    await execFileAsync(taskkillExe, ["/IM", imageName], { windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}

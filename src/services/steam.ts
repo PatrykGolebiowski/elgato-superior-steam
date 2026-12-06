@@ -11,7 +11,7 @@ import { readBigPictureState } from "./steam-log";
 import { readExeIcon } from "./exe-icon";
 import { readRunningApps, readTrackedPids } from "./steam-play";
 import { isShortcutId, readShortcuts, SteamShortcut } from "./steam-shortcuts";
-import { closeProcess, isProcessRunning, readRegistryKey } from "./windows";
+import { closeProcess, closeProcessesByImage, isProcessRunning, readRegistryKey } from "./windows";
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -777,7 +777,14 @@ export class Steam {
 
     const pids = await readTrackedPids(this.getProcessLogPath(), id);
     const closed = await Promise.all(pids.map((pid) => closeProcess(pid)));
-    return closed.includes(true);
+    if (closed.includes(true)) return true;
+
+    // A non-Steam game may start itself again as a new process and end the one Steam
+    // started (Rocket League from Epic does, for its anti-cheat). Steam logs only the
+    // first process, and the anti-cheat hides where the new one was started from, so
+    // all that is left to know it by is the name of its program.
+    const shortcut = isShortcutId(id) ? this.library.shortcuts.find((s) => s.gameId === id) : undefined;
+    return shortcut ? closeProcessesByImage(path.win32.basename(shortcut.exe)) : false;
   }
 
   /**
