@@ -99,6 +99,10 @@ function upgradeSettings(settings: Settings & OldSettings): Settings | null {
  * and the others are grayed out. An app that needs an update, is being updated
  * or has its update paused shows it: a badge while it waits, and while it downloads
  * a gray icon that fills up with its colours.
+ *
+ * The key of an app that is no longer installed is dark gray and crossed out, so it
+ * can be told apart and removed (a plugin cannot remove a key itself). Launching a
+ * Steam app from it opens Steam's install dialog instead.
  */
 @action({ UUID: "com.humhunch.superior-steam.run-app" })
 export class App extends SingletonAction<Settings> {
@@ -114,6 +118,10 @@ export class App extends SingletonAction<Settings> {
 
   // What Steam is doing about each app's update, and how far its download is (0 to 1).
   private updateStates = new Map<string, AppUpdateState>();
+  /** Whether `updateStates` was read: until then no app is taken to be uninstalled. */
+  private updateStatesRead = false;
+  /** Non-Steam games on visible keys that were removed from Steam or whose program is gone. */
+  private unplayableShortcuts = new Set<string>();
   private downloadProgress = new Map<string, number>();
   // Chunks per depot, as Steam logged them; needed to turn its download state into progress.
   private depotChunks = new Map<string, number>();
@@ -145,13 +153,13 @@ export class App extends SingletonAction<Settings> {
 
   private async buildIcon(steam: Steam, appId: string, actionId: string): Promise<string | null> {
     const iconBase64 = await steam.getAppIconBase64(appId);
-    if (!iconBase64) return null;
+    const updateState = this.shownUpdateState(appId);
+    if (!iconBase64 && updateState !== "uninstalled") return null;
 
     const activeAppId = this.activeAppId;
     const grayscale = activeAppId !== null && activeAppId !== appId;
-    const updateState = this.shownUpdateState(appId);
     const holdProgress = this.holds.get(actionId)?.progress;
-    if (!grayscale && updateState === "none" && holdProgress === undefined) return iconBase64;
+    if (iconBase64 && !grayscale && updateState === "none" && holdProgress === undefined) return iconBase64;
 
     return compositeAppIcon(iconBase64, {
       grayscale,
@@ -163,9 +171,21 @@ export class App extends SingletonAction<Settings> {
   }
 
   /**
+   * Whether the app has no files to start: a Steam app Steam has not installed (or has
+   * removed), or a non-Steam game that cannot be started any more.
+   */
+  private isUninstalled(appId: string): boolean {
+    if (isShortcutId(appId)) return this.unplayableShortcuts.has(appId);
+    // Steam has a state for every app it has installed; one it logged as removed
+    // keeps that until it is installed again.
+    return this.updateStatesRead && (this.updateStates.get(appId) ?? "uninstalled") === "uninstalled";
+  }
+
+  /**
    * The update state to draw on an app's key. Nothing is downloaded while Steam is off.
    */
   private shownUpdateState(appId: string): AppUpdateState {
+    if (this.isUninstalled(appId)) return "uninstalled";
     const state = this.updateStates.get(appId) ?? "none";
     return state === "updating" && !getSteamRunning() ? "pending" : state;
   }
@@ -177,7 +197,7 @@ export class App extends SingletonAction<Settings> {
   async updateStatesChanged(changes: Map<string, AppUpdateState>, depotStarted: boolean): Promise<void> {
     for (const [appId, state] of changes) {
       this.updateStates.set(appId, state);
-      if (state === "none" || state === "pending") {
+      if (state === "none" || state === "pending" || state === "uninstalled") {
         this.downloadProgress.delete(appId);
       }
     }
@@ -203,6 +223,25 @@ export class App extends SingletonAction<Settings> {
   private visibleAppIds(...states: AppUpdateState[]): string[] {
     const appIds = new Set(this.keyApps.values());
     return [...appIds].filter((appId) => states.includes(this.shownUpdateState(appId)));
+  }
+
+  /**
+   * Check whether the non-Steam games on visible keys (or just `appIds`) can still be
+   * started. Resolves to whether that changed for any of them.
+   */
+  private async checkShortcuts(steam: Steam, appIds = new Set(this.keyApps.values())): Promise<boolean> {
+    let changed = false;
+    for (const appId of appIds) {
+      if (!isShortcutId(appId)) continue;
+
+      const playable = await steam.isShortcutPlayable(appId);
+      if (playable === !this.unplayableShortcuts.has(appId)) continue;
+
+      changed = true;
+      if (playable) this.unplayableShortcuts.delete(appId);
+      else this.unplayableShortcuts.add(appId);
+    }
+    return changed;
   }
 
   /**
@@ -368,6 +407,11 @@ export class App extends SingletonAction<Settings> {
       this.polling = true;
       try {
         await this.checkRunningApp();
+        // A non-Steam game is removed outside Steam's logs (its own uninstaller, ...).
+        const steam = await tryGetSteam();
+        if (steam && (await this.checkShortcuts(steam))) await this.showIcons(steam);
+      } catch (error) {
+        streamDeck.logger.error(`[App] Failed to check non-Steam games: ${error}`);
       } finally {
         this.polling = false;
       }
@@ -400,6 +444,7 @@ export class App extends SingletonAction<Settings> {
       const steam = await tryGetSteam();
       if (!steam) return;
 
+      await this.checkShortcuts(steam, new Set([payload.id]));
       await this.readDownloadProgress(steam);
       await this.showIcon(ev.action, steam, payload.id);
       this.followDownloads();
@@ -438,6 +483,7 @@ export class App extends SingletonAction<Settings> {
         await ev.action.setSettings({ ...payload, name: steamApp.name });
       }
 
+      await this.checkShortcuts(steam, new Set([payload.id]));
       await this.readDownloadProgress(steam);
       await this.showIcon(ev.action, steam, payload.id);
       this.followDownloads();
@@ -463,7 +509,9 @@ export class App extends SingletonAction<Settings> {
 
     const { states, depotChunks } = await steam.getUpdateStates();
     this.updateStates = states;
+    this.updateStatesRead = true;
     this.depotChunks = depotChunks;
+    await this.checkShortcuts(steam);
     this.downloadProgress.clear();
     await this.readDownloadProgress(steam);
     this.followDownloads();
@@ -609,7 +657,14 @@ export class App extends SingletonAction<Settings> {
 
     streamDeck.logger.info(`[App] ${gesture}: '${actionMode}' on app: ${settings.name} (${settings.id})`);
     try {
-      await this.perform(await getSteam(), settings.id, actionMode, settings[gesture]);
+      const steam = await getSteam();
+      if (actionMode === "launch" && this.isUninstalled(settings.id)) {
+        // Steam installs its own apps; a non-Steam game has to be installed again by hand.
+        if (isShortcutId(settings.id)) throw new Error("The game cannot be started any more");
+        await steam.installApp(settings.id);
+        return;
+      }
+      await this.perform(steam, settings.id, actionMode, settings[gesture]);
     } catch (error) {
       streamDeck.logger.error(`[App] Action '${actionMode}' failed: ${error}`);
       await key.showAlert();

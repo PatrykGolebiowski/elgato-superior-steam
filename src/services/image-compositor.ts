@@ -9,7 +9,8 @@ export interface CompositeOptions {
   /**
    * What Steam is doing about the app's update. `pending` draws a badge;
    * `updating` and `paused` draw the icon in gray, filling up with its colours
-   * from the bottom like water as the download progresses.
+   * from the bottom like water as the download progresses. `uninstalled` draws
+   * the icon in gray and dark, with a crossed-out badge.
    */
   updateState?: AppUpdateState;
   /** Download progress from 0 to 1, for `updating` and `paused`. */
@@ -27,6 +28,10 @@ const BADGE_GRAY = "#3d4450";
 
 const DOWNLOAD_SYMBOL = '<path d="M116 16v15M109 25l7 7 7-7M108 39h16"/>';
 const PAUSE_SYMBOL = '<path d="M110.5 20v16M121.5 20v16"/>';
+const CROSS_SYMBOL = '<path d="M109.5 21.5l13 13M122.5 21.5l-13 13"/>';
+
+// Background of a key whose app has no icon to show.
+const NO_ICON_FILL = "#1b1f26";
 
 const GRAYSCALE_FILTER = `
     <filter id="grayscale">
@@ -194,15 +199,36 @@ function downloadIcon(iconBase64: string, options: CompositeOptions): string {
 }
 
 /**
+ * An app that is not installed: its icon gray and dark, crossed out. Without an
+ * icon, the badge on a dark key.
+ */
+function uninstalledIcon(iconBase64: string | null): string {
+  // Darkened with a shape on top: Stream Deck draws shapes and the grayscale filter, but
+  // other colour matrices are untested there.
+  const picture = iconBase64
+    ? `<image href="${iconBase64}" width="${ICON_SIZE}" height="${ICON_SIZE}" filter="url(#grayscale)"/>
+  <rect width="${ICON_SIZE}" height="${ICON_SIZE}" fill="#000" fill-opacity="0.55"/>`
+    : `<rect width="${ICON_SIZE}" height="${ICON_SIZE}" fill="${NO_ICON_FILL}"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}">
+  <defs>${GRAYSCALE_FILTER}
+  </defs>
+  ${picture}${badge(CROSS_SYMBOL)}
+</svg>`;
+}
+
+/**
  * Composites an app icon: optionally in gray, and with what Steam is doing
- * about the app's update drawn on it.
+ * about the app's update drawn on it. Only an app that is not installed may
+ * have no icon (`null`).
  * Returns a base64 data URI of the final SVG.
  */
-export function compositeAppIcon(iconBase64: string, options: CompositeOptions = {}): string {
+export function compositeAppIcon(iconBase64: string | null, options: CompositeOptions = {}): string {
   const { grayscale = false, updateState = "none", holdProgress } = options;
 
   let svg: string;
-  if (holdProgress === undefined && (updateState === "updating" || updateState === "paused")) {
+  if (updateState === "uninstalled" || !iconBase64) {
+    svg = uninstalledIcon(iconBase64);
+  } else if (holdProgress === undefined && (updateState === "updating" || updateState === "paused")) {
     svg = downloadIcon(iconBase64, options);
   } else {
     svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}">

@@ -8,6 +8,9 @@ const steam = vi.hoisted(() => ({
   launched: [] as string[],
   closed: [] as string[],
   opened: [] as string[],
+  installed: [] as string[],
+  states: new Map<string, string>(),
+  playable: true,
 }));
 
 vi.mock("@elgato/streamdeck", () => ({
@@ -28,6 +31,9 @@ vi.mock("../../src/services/steam-singleton", () => {
     openAppNews: async (id: string) => void steam.opened.push(`news ${id}`),
     openAppStore: async (id: string) => void steam.opened.push(id),
     getDownloadProgress: async () => null,
+    getUpdateStates: async () => ({ states: steam.states, depotChunks: new Map() }),
+    installApp: async (id: string) => void steam.installed.push(id),
+    isShortcutPlayable: async () => steam.playable,
     closeApp: async (id: string) => {
       steam.closed.push(id);
       return steam.closes;
@@ -66,7 +72,16 @@ const appear = () => app.onWillAppear(event() as WillAppearEvent<Settings>);
 
 beforeEach(async () => {
   vi.useFakeTimers();
-  Object.assign(steam, { runningAppId: 1, closes: true, launched: [], closed: [], opened: [] });
+  Object.assign(steam, {
+    runningAppId: 1,
+    closes: true,
+    launched: [],
+    closed: [],
+    opened: [],
+    installed: [],
+    states: new Map([["1", "none"]]),
+    playable: true,
+  });
   settings = { id: "1", name: "Game", doublePress: { action: "none" } };
   keys.splice(0, keys.length, key);
   images = [];
@@ -216,4 +231,51 @@ it("launches a non-Steam game at once, as Steam has no pages for one", async () 
   await press();
   await vi.advanceTimersByTimeAsync(2100);
   expect(steam.closed).toEqual([gameId]);
+});
+
+it("crosses out an app Steam has not installed, and opens its install dialog on a press", async () => {
+  steam.runningAppId = 0;
+  steam.states = new Map([["2", "none"]]); // only another app is installed
+  await appear();
+  await app.refresh(true);
+
+  expect(images.at(-1)).toContain("image/svg+xml");
+  await press();
+  expect(steam.installed).toEqual(["1"]);
+  expect(steam.launched).toEqual([]);
+});
+
+it("brings an app back once Steam installs it again", async () => {
+  steam.runningAppId = 0;
+  steam.states = new Map([["1", "uninstalled"]]);
+  await appear();
+  await app.refresh(true);
+  expect(images.at(-1)).toContain("image/svg+xml");
+
+  await app.updateStatesChanged(new Map([["1", "none"]]), false);
+  expect(images.at(-1)).toBe("data:image/png;base64,icon");
+  await press();
+  expect(steam.launched).toEqual(["1"]);
+});
+
+it("does not take apps to be uninstalled before Steam's states were read", async () => {
+  steam.runningAppId = 0;
+  steam.states = new Map();
+  await app.checkRunningApp(true);
+  await appear();
+
+  expect(images.at(-1)).toBe("data:image/png;base64,icon");
+});
+
+it("crosses out a non-Steam game that cannot be started any more, and alerts on a press", async () => {
+  const gameId = "11178230176938983424";
+  settings = { id: gameId, name: "Rocket League", doublePress: { action: "none" } };
+  steam.runningAppId = 0;
+  steam.playable = false;
+  await appear();
+
+  expect(images.at(-1)).toContain("image/svg+xml");
+  await press();
+  expect(steam.launched).toEqual([]);
+  expect(alerts).toBe(1);
 });

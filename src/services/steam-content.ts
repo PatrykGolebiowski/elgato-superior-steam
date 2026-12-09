@@ -8,8 +8,9 @@ import path from "path";
  * - `pending`: an update is needed but not being downloaded (waiting, queued, scheduled).
  * - `updating`: Steam is downloading or installing it now.
  * - `paused`: the update was started and then paused or suspended.
+ * - `uninstalled`: Steam removed the app (or is removing it): it has no files to start.
  */
-export type AppUpdateState = "none" | "pending" | "updating" | "paused";
+export type AppUpdateState = "none" | "pending" | "updating" | "paused" | "uninstalled";
 
 const stateChangedPattern = /\bAppID (\d+) state changed : (.*)$/;
 
@@ -20,6 +21,8 @@ const stateChangedPattern = /\bAppID (\d+) state changed : (.*)$/;
  *   [2026-12-02 11:21:01] AppID 5032750 state changed : Update Required,Fully Installed,Update Queued,Update Running,Update Started,
  *   [2026-12-02 11:21:16] AppID 5032750 state changed : Update Required,Fully Installed,Update Queued,Update Started, (Suspended)
  *   [2026-12-02 14:54:05] AppID 5032750 state changed : Fully Installed,
+ *   [2026-07-12 14:15:22] AppID 3489700 state changed : Update Required,Fully Installed,Files Missing,Uninstalling,
+ *   [2026-07-12 14:15:23] AppID 3489700 state changed : Uninstalled,
  *
  * Other lines give `null`.
  */
@@ -34,7 +37,9 @@ export function parseContentLogLine(line: string): { appId: string; state: AppUp
   const has = (flag: string): boolean => flags.includes(flag);
 
   let state: AppUpdateState = "none";
-  if (has("Update Running")) {
+  if (has("Uninstalled") || has("Uninstalling")) {
+    state = "uninstalled";
+  } else if (has("Update Running")) {
     state = "updating";
   } else if (has("Update Paused") || has("(Suspended)")) {
     state = "paused";
