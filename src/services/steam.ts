@@ -12,6 +12,18 @@ import { readExeIcon } from "./exe-icon";
 import { readRunningApps, readTrackedPids } from "./steam-play";
 import { isShortcutId, readShortcuts, SteamShortcut } from "./steam-shortcuts";
 import { closeProcess, closeProcessesByImage, isProcessRunning, readRegistryKey } from "./windows";
+import { Hotkey, parseSteamHotkey } from "./keyboard";
+
+/** Game recording hotkeys; `null` for none. */
+export type RecordingHotkeys = { toggle: Hotkey | null; marker: Hotkey | null; instantClip: Hotkey | null };
+
+// Steam's defaults (from steamui.dll): Ctrl+F11 starts/stops a recording or a clip,
+// Ctrl+F12 adds a timeline marker, an instant clip has no key.
+const DEFAULT_RECORDING_HOTKEYS: RecordingHotkeys = {
+  toggle: { keys: [0x11, 0x7a] },
+  marker: { keys: [0x11, 0x7b] },
+  instantClip: null,
+};
 
 import { SteamCMD } from "./steam-cmd";
 
@@ -455,6 +467,15 @@ class SteamProtocol {
     await open(`steam://validate/${id}`);
   }
 
+  // Game recording
+  async openRecording(gameId: string): Promise<void> {
+    await open(`steam://open/recording/${gameId}`);
+  }
+
+  async openMedia(): Promise<void> {
+    await open("steam://open/media");
+  }
+
   // Helpers
   private async waitForSteamExit(timeoutMs: number): Promise<boolean> {
     const startTime = Date.now();
@@ -609,6 +630,52 @@ export class Steam {
    */
   getContentLogPath(): string {
     return path.join(this.registry.steamPath, "logs", "content_log.txt");
+  }
+
+  /**
+   * Log in which Steam reports game recording: sessions, recordings and saved clips.
+   */
+  getStreamingLogPath(): string {
+    return path.join(this.registry.steamPath, "logs", "streaming_log.txt");
+  }
+
+  /**
+   * The game recording hotkeys of the account signed in (else the one remembered last),
+   * as set in Steam: Steam stores only those changed from its defaults.
+   */
+  async getRecordingHotkeys(): Promise<RecordingHotkeys> {
+    let accountId = await this.getActiveAccountId();
+    if (accountId === 0) {
+      const user = this.getLoggedInUsers().find((u) => u.accountName === this.getAutoLoginUser());
+      accountId = user ? Number(BigInt(user.steamId64) & 0xffffffffn) : 0;
+    }
+
+    let settings: Record<string, unknown> = {};
+    if (accountId !== 0) {
+      const file = path.join(this.registry.steamPath, "userdata", String(accountId), "config", "localconfig.vdf");
+      try {
+        const config = VDF.parse(await fs.readFile(file, "utf-8")) as any;
+        settings = config?.UserLocalConfigStore?.GameRecording ?? {};
+      } catch (error) {
+        streamDeck.logger.warn(`${Steam.debugPrefix} Cannot read the recording hotkeys: ${error}`);
+      }
+    }
+
+    const hotkey = (name: string, fallback: Hotkey | null): Hotkey | null => {
+      if (!(name in settings)) return fallback;
+      const parsed = parseSteamHotkey(settings[name]);
+      if (parsed === undefined) {
+        streamDeck.logger.warn(`${Steam.debugPrefix} Unknown hotkey ${name}: ${JSON.stringify(settings[name])}`);
+        return fallback;
+      }
+      return parsed;
+    };
+
+    return {
+      toggle: hotkey("ToggleKey", DEFAULT_RECORDING_HOTKEYS.toggle),
+      marker: hotkey("MarkerKey", DEFAULT_RECORDING_HOTKEYS.marker),
+      instantClip: hotkey("InstantClipKey", DEFAULT_RECORDING_HOTKEYS.instantClip),
+    };
   }
 
   /**
@@ -817,6 +884,16 @@ export class Steam {
 
   async validateApp(id: string): Promise<void> {
     await this.protocol.validateApp(id);
+  }
+
+  /** Open Steam's recording of a game, to replay it or cut a clip from it. */
+  async openRecording(gameId: string): Promise<void> {
+    await this.protocol.openRecording(gameId);
+  }
+
+  /** Open Steam's clips and screenshots. */
+  async openMedia(): Promise<void> {
+    await this.protocol.openMedia();
   }
 
   // Library - Icons

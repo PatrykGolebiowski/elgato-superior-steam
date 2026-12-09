@@ -50,6 +50,20 @@
       ]
     },
     {
+      "Name": "Recording",
+      "UUID": "com.humhunch.superior-steam.recording",
+      "Icon": "imgs/actions/steam/recording",
+      "Tooltip": "Save a clip of the game, add a timeline marker or open what Steam recorded.",
+      "PropertyInspectorPath": "ui/recording.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/actions/steam/recording",
+          "TitleAlignment": "bottom"
+        }
+      ]
+    },
+    {
       "Name": "Now playing",
       "UUID": "com.humhunch.superior-steam.now-playing",
       "Icon": "imgs/actions/steam/app",
