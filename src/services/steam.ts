@@ -130,12 +130,17 @@ class SteamLibrary {
     "SteamMovie", // Not a game icon
   ]);
 
+  // How long non-Steam games read from Steam's files count as current.
+  private static readonly shortcutsFreshMs = 2000;
+
   // appId -> PNG data URI of the high-resolution client icon
   private static readonly iconCache = new Map<string, string>();
 
   private _folders: SteamLibraryFolders[] = [];
   private _installedApps: SteamApp[] = [];
   private _shortcuts: SteamShortcut[] = [];
+  private _shortcutsReadAt = Date.now();
+  private _shortcutsReading: Promise<void> = Promise.resolve();
   private _steamPath: string = "";
   private _steam_cmd: SteamCMD;
 
@@ -159,6 +164,22 @@ class SteamLibrary {
     this._installedApps = await this.parseGameVDF(this._folders);
     this._shortcuts = await readShortcuts(steamPath);
     streamDeck.logger.debug(`${SteamLibrary.debugPrefix} Found ${this._shortcuts.length} non-Steam games`);
+  }
+
+  /**
+   * Read the non-Steam games again, unless that was done a moment ago (several
+   * keys ask at once).
+   */
+  reloadShortcuts(): Promise<void> {
+    if (Date.now() - this._shortcutsReadAt < SteamLibrary.shortcutsFreshMs) return this._shortcutsReading;
+
+    this._shortcutsReadAt = Date.now();
+    this._shortcutsReading = readShortcuts(this._steamPath)
+      .then((shortcuts) => void (this._shortcuts = shortcuts))
+      .catch(
+        (error) => void streamDeck.logger.warn(`${SteamLibrary.debugPrefix} Cannot read non-Steam games: ${error}`),
+      );
+    return this._shortcutsReading;
   }
 
   // Getters
@@ -465,6 +486,10 @@ class SteamProtocol {
 
   async validateApp(id: string): Promise<void> {
     await open(`steam://validate/${id}`);
+  }
+
+  async installApp(id: string): Promise<void> {
+    await open(`steam://install/${id}`);
   }
 
   // Game recording
@@ -884,6 +909,30 @@ export class Steam {
 
   async validateApp(id: string): Promise<void> {
     await this.protocol.validateApp(id);
+  }
+
+  /** Open Steam's install dialog for an app that is not installed. */
+  async installApp(id: string): Promise<void> {
+    await this.protocol.installApp(id);
+  }
+
+  /**
+   * Whether a non-Steam game can still be started: it is still added to Steam (read
+   * again, it may have been removed since) and its program is still there. A program
+   * given without a full path is found by Windows, so it is taken to be there.
+   */
+  async isShortcutPlayable(gameId: string): Promise<boolean> {
+    await this.library.reloadShortcuts();
+    const shortcut = this.library.shortcuts.find((s) => s.gameId === gameId);
+    if (!shortcut) return false;
+    if (!path.win32.isAbsolute(shortcut.exe)) return true;
+
+    try {
+      await fs.access(shortcut.exe);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Open Steam's recording of a game, to replay it or cut a clip from it. */

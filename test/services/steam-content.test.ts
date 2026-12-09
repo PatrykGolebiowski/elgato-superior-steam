@@ -50,6 +50,13 @@ describe("parseContentLogLine", () => {
     expect(parseContentLogLine(`${at}Fully Installed,Update Queued,`)?.state).toBe("none");
   });
 
+  it("reports an app being uninstalled and one uninstalled", () => {
+    expect(parseContentLogLine(`${at}Update Required,Fully Installed,Files Missing,Uninstalling,`)?.state).toBe(
+      "uninstalled",
+    );
+    expect(parseContentLogLine(`${at}Uninstalled,`)?.state).toBe("uninstalled");
+  });
+
   it("ignores everything else", () => {
     expect(parseContentLogLine("[2026-12-02 14:54:08] Current download rate: 0.000 Mbps")).toBeNull();
     expect(
@@ -229,6 +236,23 @@ describe("compositeAppIcon", () => {
 
   it("draws no badge for an app that is up to date", () => {
     expect(svg(compositeAppIcon(icon, { grayscale: true }))).not.toContain("<circle");
+  });
+
+  it("crosses out an app that is not installed, in gray and dark", () => {
+    const image = svg(compositeAppIcon(icon, { updateState: "uninstalled" }));
+
+    expect(image).toContain('filter="url(#grayscale)"');
+    expect(image).toContain('fill-opacity="0.55"');
+    expect(image).toContain("<circle");
+    expect(image).toContain("M109.5 21.5"); // the cross
+  });
+
+  it("crosses out an app that is not installed even without an icon", () => {
+    const image = svg(compositeAppIcon(null, { updateState: "uninstalled" }));
+
+    expect(image).not.toContain("<image");
+    expect(image).toContain("<rect");
+    expect(image).toContain("<circle");
   });
 
   it("draws a badge for an app that needs an update", () => {
