@@ -46,3 +46,7 @@ Push a tag such as `v0.2.0`. GitHub Actions builds the plugin, sets the manifest
 - While a game runs and Now playing is visible, the account's public Steam mini profile is read every 10 seconds for the game's status. An account that hides its game details shows none.
 - Steam can only be told to record through its hotkeys, so the Recording key presses the ones set in Steam (Settings › Game Recording; Ctrl+F11 and Ctrl+F12 by default). They reach the game while it is the window in front. What Steam records is read from its streaming log.
 - This project is not affiliated with or endorsed by Valve.
+
+## License
+
+[MIT](LICENSE). This does not cover third-party material in the repository: `ui/shared/sdpi-components.js` keeps the license in its header, and the Elgato logo in `imgs/plugin` belongs to Corsair Memory, Inc.
